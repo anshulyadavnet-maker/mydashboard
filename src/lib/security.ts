@@ -107,3 +107,50 @@ export function generateResetCode(): string {
   crypto.getRandomValues(arr);
   return String(100000 + (arr[0] % 900000));
 }
+
+const COMMON_WEAK_PASSWORDS = new Set([
+  '12345678',
+  '123456789',
+  '1234567890',
+  '00000000',
+  '11111111',
+  'password',
+  'password1',
+  'password123',
+  'qwerty123',
+  'qwertyuiop',
+  'abc12345',
+  'admin123',
+  'welcome1',
+  'letmein1',
+  'iloveyou',
+  'passw0rd',
+  'mydashboard',
+  'changeme',
+  'monkey123',
+  'dragon123',
+  'football',
+  'baseball',
+  'sunshine',
+  'princess',
+]);
+
+/**
+ * Validate account password minimum strength & reject common weak passwords.
+ * Returns null if valid, or a user-facing error message string.
+ */
+export function validatePasswordStrength(password: string): string | null {
+  if (password.length < 8) {
+    return 'Password must be at least 8 characters long.';
+  }
+  if (password.length > 128) {
+    return 'Password cannot exceed 128 characters.';
+  }
+  if (password.trim().length === 0 || /(.)\1{7,}/.test(password)) {
+    return 'Please choose a stronger password without repeating the same character.';
+  }
+  if (COMMON_WEAK_PASSWORDS.has(password.toLowerCase())) {
+    return 'This password is too common. Please choose a stronger, unique password.';
+  }
+  return null;
+}

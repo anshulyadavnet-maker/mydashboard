@@ -63,6 +63,7 @@ export const POST: APIRoute = async (context) => {
         userId: user.id as number,
         email: user.email as string,
         name: user.name as string,
+        tokenVersion: Number((user as any).token_version ?? 1),
       },
       context
     );

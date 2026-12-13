@@ -293,6 +293,29 @@ const isPagesDev = Astro.url.hostname.endsWith('pages.dev');
           <button class="btn btn-secondary btn-sm" id="cancelSettingsBtn" style="flex:1;">Cancel</button>
           <button class="btn btn-primary btn-sm" id="saveSettingsBtn" style="flex:1;">Save Settings</button>
         </div>
+
+        {Astro.locals.user && (
+          <details class="pt-3 mt-2" style="border-top: 1px solid var(--border-color);">
+            <summary class="text-sm font-bold" style="cursor:pointer; user-select:none;">🛡️ Account Security (Password &amp; Devices)</summary>
+            <div class="space-y-3 mt-3">
+              <form id="changeAccountPwdForm" class="space-y-2">
+                <div>
+                  <label class="form-label" for="secCurrPwd">Current Password</label>
+                  <input type="password" id="secCurrPwd" class="form-control" required autocomplete="current-password">
+                </div>
+                <div>
+                  <label class="form-label" for="secNewPwd">New Password (min 8 chars)</label>
+                  <input type="password" id="secNewPwd" class="form-control" required minlength="8" autocomplete="new-password">
+                </div>
+                <div id="secPwdMsg" class="text-xs" style="display:none;"></div>
+                <button type="submit" class="btn btn-primary btn-sm w-full">Update Password &amp; Sign Out Other Devices</button>
+              </form>
+              <div class="pt-2" style="border-top: 1px dashed var(--border-color);">
+                <button type="button" id="logoutAllBtn" class="btn btn-danger btn-sm w-full">🚪 Log Out All Devices</button>
+              </div>
+            </div>
+          </details>
+        )}
       </div>
     </div>
   </div>
@@ -590,6 +613,62 @@ const isPagesDev = Astro.url.hostname.endsWith('pages.dev');
     window.location.reload();
   });
 
+  // ─── Account Security: Change Password & Log Out All Devices ───
+  const secForm = document.getElementById('changeAccountPwdForm') as HTMLFormElement | null;
+  const secMsg = document.getElementById('secPwdMsg') as HTMLDivElement | null;
+  secForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const curr = (document.getElementById('secCurrPwd') as HTMLInputElement).value;
+    const next = (document.getElementById('secNewPwd') as HTMLInputElement).value;
+    const btn = secForm.querySelector('button[type="submit"]') as HTMLButtonElement | null;
+    const restore = (window as any).__setBtnLoading?.(btn, 'Updating...');
+    if (secMsg) secMsg.style.display = 'none';
+    try {
+      const res = await fetch('/api/auth/security', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'change_password', current_password: curr, new_password: next }),
+      });
+      const data = await res.json().catch(() => ({}));
+      restore?.();
+      if (secMsg) {
+        secMsg.textContent = data.message || (res.ok ? 'Password updated.' : 'Update failed.');
+        secMsg.style.color = res.ok && data.success ? 'var(--accent-success)' : 'var(--accent-danger)';
+        secMsg.style.display = 'block';
+      }
+      if (res.ok && data.success) secForm.reset();
+    } catch {
+      restore?.();
+      if (secMsg) {
+        secMsg.textContent = 'Network error. Please try again.';
+        secMsg.style.color = 'var(--accent-danger)';
+        secMsg.style.display = 'block';
+      }
+    }
+  });
+
+  document.getElementById('logoutAllBtn')?.addEventListener('click', async () => {
+    if (!confirm('Sign out of ALL browsers and devices immediately?')) return;
+    const btn = document.getElementById('logoutAllBtn') as HTMLButtonElement | null;
+    const restore = (window as any).__setBtnLoading?.(btn, 'Signing out...');
+    try {
+      sessionStorage.removeItem('mydash_vault_jwk');
+    } catch {}
+    try {
+      const res = await fetch('/api/auth/security', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'logout_all' }),
+      });
+      if (res.ok) {
+        window.location.href = '/login';
+        return;
+      }
+    } catch {}
+    restore?.();
+    alert('Failed to revoke sessions. Please try again.');
+  });
+
   // ─── Global Navigation Progress, Prefetching & Button Loading Helper ───
   const navProgressBar = document.getElementById('navProgressBar') as HTMLDivElement | null;
   let navProgressTimer: number | undefined;
@@ -644,6 +723,9 @@ const isPagesDev = Astro.url.hostname.endsWith('pages.dev');
   document.addEventListener('submit', (e) => {
     if (e.defaultPrevented) return;
     const frm = e.target as HTMLFormElement;
+    if (frm?.action?.includes('/api/auth/logout')) {
+      try { sessionStorage.removeItem('mydash_vault_jwk'); } catch {}
+    }
     if (frm && (frm.method?.toLowerCase() === 'get' || frm.action?.includes('/api/auth/logout'))) {
       startNavProgress();
     }

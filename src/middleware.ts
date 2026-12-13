@@ -1,5 +1,6 @@
 import { defineMiddleware } from 'astro:middleware';
-import { verifyToken, getTokenFromCookies, isHttpsRequest } from './lib/auth';
+import { verifyToken, getTokenFromCookies, isHttpsRequest, clearCookieHeader } from './lib/auth';
+import { getDB, getUserSecurityState } from './lib/db';
 
 const CSP_POLICY = [
   "default-src 'self'",
@@ -56,11 +57,28 @@ export const onRequest = defineMiddleware(async (context, next) => {
   const isHttps = isHttpsRequest(context);
   const token = getTokenFromCookies(context.request.headers.get('cookie'));
   let user = null;
+  let clearStaleCookie = false;
 
   if (token) {
-    user = await verifyToken(token, context);
-    if (user) {
-      context.locals.user = user;
+    const verified = await verifyToken(token, context);
+    if (verified) {
+      try {
+        const db = getDB(context);
+        const secState = (await getUserSecurityState(db, verified.userId)) as any;
+        const dbVersion = Number(secState?.token_version ?? 1);
+        const jwtVersion = Number(verified.tokenVersion ?? 1);
+        if (secState && dbVersion === jwtVersion) {
+          user = verified;
+          context.locals.user = user;
+        } else {
+          clearStaleCookie = true;
+        }
+      } catch (err) {
+        console.error('Session revocation check error:', err);
+        clearStaleCookie = true;
+      }
+    } else {
+      clearStaleCookie = true;
     }
   }
 
@@ -90,21 +108,36 @@ export const onRequest = defineMiddleware(async (context, next) => {
 
   const isPublic = isHome || isAuthRoute || isAuthApi || isViewerPing || isPublicTool;
 
+  const attachClearCookie = (resp: Response) => {
+    if (clearStaleCookie) {
+      const h = new Headers(resp.headers);
+      h.append('Set-Cookie', clearCookieHeader(isHttps));
+      return new Response(resp.body, {
+        status: resp.status,
+        statusText: resp.statusText,
+        headers: h,
+      });
+    }
+    return resp;
+  };
+
   // Return clean 401 JSON for unauthenticated API calls instead of HTML redirect
   if (isApiRoute && !isAuthApi && !isViewerPing && !user) {
-    return applySecurityHeaders(
-      new Response(JSON.stringify({ success: false, message: 'Unauthorized.' }), {
-        status: 401,
-        headers: { 'Content-Type': 'application/json' },
-      }),
-      isHttps,
-      true
+    return attachClearCookie(
+      applySecurityHeaders(
+        new Response(JSON.stringify({ success: false, message: 'Unauthorized.' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+        isHttps,
+        true
+      )
     );
   }
 
   // If not a public route and user not authenticated, redirect to login
   if (!isPublic && !user) {
-    return applySecurityHeaders(context.redirect('/login'), isHttps, true);
+    return attachClearCookie(applySecurityHeaders(context.redirect('/login'), isHttps, true));
   }
 
   // If user is already logged in and tries to access login/register, redirect to home
@@ -114,5 +147,5 @@ export const onRequest = defineMiddleware(async (context, next) => {
 
   const response = await next();
   const shouldNoStore = isApiRoute || isAuthRoute || !!user;
-  return applySecurityHeaders(response, isHttps, shouldNoStore);
+  return attachClearCookie(applySecurityHeaders(response, isHttps, shouldNoStore));
 });

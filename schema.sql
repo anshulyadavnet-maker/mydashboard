@@ -5,6 +5,9 @@ CREATE TABLE IF NOT EXISTS users (
   email TEXT UNIQUE NOT NULL,
   password_hash TEXT NOT NULL,
   name TEXT,
+  token_version INTEGER DEFAULT 1,
+  vault_salt TEXT DEFAULT '',
+  vault_verifier TEXT DEFAULT '',
   created_at TEXT DEFAULT (datetime('now'))
 );
 

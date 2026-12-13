@@ -37,11 +37,28 @@ export async function getUserByEmail(db: D1Database, email: string) {
   return await db.prepare('SELECT * FROM users WHERE LOWER(email) = LOWER(?)').bind(email).first();
 }
 
+export async function getUserById(db: D1Database, userId: number) {
+  return await db.prepare('SELECT * FROM users WHERE id = ?').bind(userId).first();
+}
+
+export async function getUserSecurityState(db: D1Database, userId: number) {
+  return await db.prepare(
+    'SELECT id, token_version, vault_salt, vault_verifier FROM users WHERE id = ?'
+  ).bind(userId).first();
+}
+
 export async function createUser(db: D1Database, email: string, passwordHash: string, name?: string) {
   const result = await db.prepare(
-    'INSERT INTO users (email, password_hash, name) VALUES (?, ?, ?)'
+    'INSERT INTO users (email, password_hash, name, token_version) VALUES (?, ?, ?, 1)'
   ).bind(email, passwordHash, name || '').run();
   return result.meta?.last_row_id;
+}
+
+export async function incrementUserTokenVersion(db: D1Database, userId: number) {
+  const result = await db.prepare(
+    'UPDATE users SET token_version = COALESCE(token_version, 1) + 1 WHERE id = ?'
+  ).bind(userId).run();
+  return result.meta?.changes || 0;
 }
 
 export async function createPasswordReset(db: D1Database, email: string, token: string, expiresAt: string) {
@@ -64,8 +81,23 @@ export async function deletePasswordReset(db: D1Database, email: string) {
 
 export async function updateUserPassword(db: D1Database, email: string, passwordHash: string) {
   const result = await db.prepare(
-    'UPDATE users SET password_hash = ? WHERE LOWER(email) = LOWER(?)'
+    'UPDATE users SET password_hash = ?, token_version = COALESCE(token_version, 1) + 1 WHERE LOWER(email) = LOWER(?)'
   ).bind(passwordHash, email).run();
+  return result.meta?.changes || 0;
+}
+
+export async function updateUserPasswordById(db: D1Database, userId: number, passwordHash: string) {
+  await db.prepare(
+    'UPDATE users SET password_hash = ?, token_version = COALESCE(token_version, 1) + 1 WHERE id = ?'
+  ).bind(passwordHash, userId).run();
+  const row = await db.prepare('SELECT token_version FROM users WHERE id = ?').bind(userId).first();
+  return Number((row as any)?.token_version ?? 1);
+}
+
+export async function saveUserVaultSetup(db: D1Database, userId: number, vaultSalt: string, vaultVerifier: string) {
+  const result = await db.prepare(
+    'UPDATE users SET vault_salt = ?, vault_verifier = ? WHERE id = ?'
+  ).bind(vaultSalt, vaultVerifier, userId).run();
   return result.meta?.changes || 0;
 }
 

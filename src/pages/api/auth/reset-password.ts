@@ -7,6 +7,7 @@ import {
   getClientIp,
   checkAndIncrementRateLimit,
   clearRateLimit,
+  validatePasswordStrength,
 } from '../../../lib/security';
 
 export const POST: APIRoute = async (context) => {
@@ -25,8 +26,9 @@ export const POST: APIRoute = async (context) => {
       return jsonResponse({ success: false, message: 'Email, code, and new password are required.' }, 400);
     }
 
-    if (password.length < 8) {
-      return jsonResponse({ success: false, message: 'Password must be at least 8 characters long.' }, 400);
+    const passError = validatePasswordStrength(password);
+    if (passError) {
+      return jsonResponse({ success: false, message: passError }, 400);
     }
 
     const db = getDB(context);

@@ -27,6 +27,7 @@ export interface UserPayload {
   userId: number;
   email: string;
   name?: string;
+  tokenVersion?: number;
 }
 
 export function isHttpsRequest(context?: any): boolean {
