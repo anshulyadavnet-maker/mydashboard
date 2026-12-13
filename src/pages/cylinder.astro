@@ -1,6 +1,6 @@
 ---
 import Layout from '../components/Layout.astro';
-import { getDB, getPlacements, getCylinders, recordToolUsage } from '../lib/db';
+import { getDB, getPlacements, getCylinders, recordToolUsageBackground } from '../lib/db';
 
 const user = Astro.locals.user;
 const isLoggedIn = !!user;
@@ -22,12 +22,14 @@ let stats = {
 if (isLoggedIn) {
   const db = getDB(Astro);
   
-  // Record tool usage
-  await recordToolUsage(db, user.userId, 'cylinder');
+  // Record tool usage in background without blocking page render
+  recordToolUsageBackground(Astro, db, user.userId, 'cylinder');
   
-  // Fetch user data
-  placements = await getPlacements(db, user.userId);
-  cylinders = await getCylinders(db, user.userId);
+  // Fetch user data in parallel
+  [placements, cylinders] = await Promise.all([
+    getPlacements(db, user.userId),
+    getCylinders(db, user.userId)
+  ]);
 
   // Group by status
   activeCylinders = cylinders.filter(c => c.status === 'active');
@@ -1046,6 +1048,9 @@ const cylinderSchema = {
         }
       }
 
+      const btn = form.querySelector('button[type="submit"]') as HTMLButtonElement | null;
+      const restore = (window as any).__setBtnLoading?.(btn, 'Saving...');
+
       try {
         const res = await fetch('/api/cylinder', {
           method: 'POST',
@@ -1053,9 +1058,15 @@ const cylinderSchema = {
           body: JSON.stringify(payload)
         });
         const d = await res.json();
-        if (d.success) window.location.reload();
-        else alert(d.message || 'Failed to save cylinder.');
+        if (d.success) {
+          (window as any).__startNavProgress?.();
+          window.location.reload();
+        } else {
+          restore?.();
+          alert(d.message || 'Failed to save cylinder.');
+        }
       } catch {
+        restore?.();
         alert('Network error.');
       }
     });
@@ -1087,6 +1098,9 @@ const cylinderSchema = {
         }
       }
 
+      const btn = form.querySelector('button[type="submit"]') as HTMLButtonElement | null;
+      const restore = (window as any).__setBtnLoading?.(btn, 'Connecting...');
+
       try {
         const res = await fetch('/api/cylinder', {
           method: 'POST',
@@ -1094,9 +1108,15 @@ const cylinderSchema = {
           body: JSON.stringify(payload)
         });
         const d = await res.json();
-        if (d.success) window.location.reload();
-        else alert(d.message || 'Failed to connect cylinder.');
+        if (d.success) {
+          (window as any).__startNavProgress?.();
+          window.location.reload();
+        } else {
+          restore?.();
+          alert(d.message || 'Failed to connect cylinder.');
+        }
       } catch {
+        restore?.();
         alert('Network error.');
       }
     });
@@ -1163,6 +1183,9 @@ const cylinderSchema = {
         payload[key] = value;
       });
 
+      const btn = placementForm.querySelector('button[type="submit"]') as HTMLButtonElement | null;
+      const restore = (window as any).__setBtnLoading?.(btn, 'Saving...');
+
       try {
         const res = await fetch('/api/placements', {
           method: 'POST',
@@ -1170,9 +1193,15 @@ const cylinderSchema = {
           body: JSON.stringify(payload)
         });
         const d = await res.json();
-        if (d.success) window.location.reload();
-        else alert(d.message || 'Failed to save connection.');
+        if (d.success) {
+          (window as any).__startNavProgress?.();
+          window.location.reload();
+        } else {
+          restore?.();
+          alert(d.message || 'Failed to save connection.');
+        }
       } catch {
+        restore?.();
         alert('Network error.');
       }
     });

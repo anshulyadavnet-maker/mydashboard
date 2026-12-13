@@ -1,25 +1,86 @@
 ---
 import Layout from '../components/Layout.astro';
-import { getDB, getNotes, recordToolUsage } from '../lib/db';
+import { getDB, getNotes, recordToolUsageBackground } from '../lib/db';
 
 const user = Astro.locals.user;
 const isLoggedIn = !!user;
 
-let notes = [];
+let notes: any[] = [];
 const allTags = new Set<string>();
+const usedColors = new Set<string>();
+
+const COLOR_PRESETS = [
+  { hex: '#6a1b9a', name: 'Purple' },
+  { hex: '#e91e63', name: 'Pink' },
+  { hex: '#4caf50', name: 'Green' },
+  { hex: '#f44336', name: 'Red' },
+  { hex: '#2196f3', name: 'Blue' },
+  { hex: '#ff9800', name: 'Orange' },
+  { hex: '#009688', name: 'Teal' },
+  { hex: '#607d8b', name: 'Slate' },
+];
+
+const LEGACY_COLOR_NAMES: Record<string, string> = {
+  '#ffffff': 'Default / White',
+  '#ff8a80': 'Coral Red',
+  '#ffd180': 'Peach',
+  '#ffff8d': 'Yellow',
+  '#ccff90': 'Light Green',
+  '#a7ffeb': 'Mint',
+  '#80d8ff': 'Sky Blue',
+  '#cfd8dc': 'Cool Grey',
+};
+
+function resolveAccentColor(rawColor: string | null | undefined): string {
+  const c = (rawColor || '').trim().toLowerCase();
+  if (!c || c === '#ffffff') return '#6a1b9a';
+  return rawColor!.trim();
+}
+
+function isLightHex(hex: string): boolean {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return false;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return (r * 299 + g * 587 + b * 114) / 1000 > 175;
+}
+
+function getBadgeParts(dateStr: string | null | undefined) {
+  const d = dateStr ? new Date(dateStr.includes('T') ? dateStr : dateStr.replace(' ', 'T') + 'Z') : new Date();
+  const safe = isNaN(d.getTime()) ? new Date() : d;
+  const months = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+  return {
+    month: months[safe.getMonth()],
+    day: String(safe.getDate()).padStart(2, '0'),
+    year: String(safe.getFullYear()),
+  };
+}
 
 if (isLoggedIn) {
   const db = getDB(Astro);
-  await recordToolUsage(db, user.userId, 'notes');
+  recordToolUsageBackground(Astro, db, user.userId, 'notes');
   notes = await getNotes(db, user.userId);
-  
-  // Extract all unique tags
+
   notes.forEach((note: any) => {
     if (note.tags) {
-      note.tags.split(',').forEach((t: string) => allTags.add(t.trim()));
+      note.tags.split(',').forEach((t: string) => {
+        const trimmed = t.trim();
+        if (trimmed) allTags.add(trimmed);
+      });
+    }
+    if (note.color) {
+      usedColors.add(note.color.trim().toLowerCase());
     }
   });
 }
+
+const filterColorOptions = [
+  ...COLOR_PRESETS,
+  ...[...usedColors]
+    .filter(c => !COLOR_PRESETS.some(p => p.hex.toLowerCase() === c))
+    .map(c => ({ hex: c, name: LEGACY_COLOR_NAMES[c] || c })),
+];
 
 const notesSchema = {
   "@context": "https://schema.org",
@@ -44,151 +105,211 @@ const notesSchema = {
   ]
 };
 ---
-<Layout 
-  title="Online Quick Notes & Sticky Notepad | My Dashboard" 
+<Layout
+  title="Online Quick Notes & Diary Notepad | My Dashboard"
   description="Draft ideas, manage project tags, customize note colors, organize checklists, and find notes instantly with real-time keyword search."
-  keywords="online notepad, quick notes, sticky notes, notes online, checklists notepad, secure notes, personal notes sync"
+  keywords="online notepad, quick notes, sticky notes, diary notes, checklists notepad, secure notes, personal notes sync"
   schema={notesSchema}
-  accentColor="#d97706"
+  accentColor="#8e24aa"
 >
   {isLoggedIn ? (
-    <main class="container animate-fade-in pb-4">
-      <div class="flex-between mb-4 flex-wrap gap-4">
-        <div>
-          <h1 class="h2 mb-1">📝 Notes</h1>
-          <p class="text-muted text-sm">Capture ideas, checklists, and reminders.</p>
+    <main class="container animate-fade-in wd-page-wrap">
+      <!-- Compact App Top Bar -->
+      <div class="wd-list-header">
+        <div class="flex items-center gap-2">
+          <span class="wd-header-icon">📓</span>
+          <h1 class="wd-header-title">Notes</h1>
+          <span class="wd-count-pill">{notes.length}</span>
         </div>
-        <button class="btn btn-primary" id="addNoteBtn">+ New Note</button>
-      </div>
-
-      <!-- Toolbar: Search & Filters -->
-      <div class="glass-card mb-4 p-3">
-        <div class="flex-between flex-wrap gap-3">
-          <div class="flex gap-2 flex-1" style="min-width:200px;">
-            <input type="text" id="noteSearch" class="form-control" placeholder="Search notes or tags...">
-          </div>
-          <div class="flex gap-2 flex-wrap">
-            <select id="tagFilter" class="form-select" style="width:auto;">
-              <option value="">All Tags</option>
-              {[...allTags].sort().map(tag => (
-                <option value={tag}>{tag}</option>
-              ))}
-            </select>
-            <select id="colorFilter" class="form-select" style="width:auto;">
-              <option value="">All Colors</option>
-              <option value="#ffffff">White</option>
-              <option value="#ff8a80">Red</option>
-              <option value="#ffd180">Orange</option>
-              <option value="#ffff8d">Yellow</option>
-              <option value="#ccff90">Green</option>
-              <option value="#a7ffeb">Teal</option>
-              <option value="#80d8ff">Blue</option>
-              <option value="#cfd8dc">Grey</option>
-            </select>
-          </div>
+        <div class="flex items-center gap-2">
+          <button type="button" class="wd-icon-btn" id="toggleSearchBtn" title="Search & Filter" aria-label="Search & Filter">🔍</button>
+          <button type="button" class="btn btn-primary btn-sm wd-desktop-add-btn" id="addNoteBtnTop">+ New Note</button>
         </div>
       </div>
 
-      <div class="notes-grid" id="notesGrid">
+      <!-- Search & Filters Toolbar -->
+      <div class="wd-search-bar" id="searchBarPanel">
+        <input type="text" id="noteSearch" class="form-control wd-search-input" placeholder="Search title, note, or #tag...">
+        <div class="wd-filter-row">
+          <select id="tagFilter" class="form-select wd-filter-select">
+            <option value="">All Tags</option>
+            {[...allTags].sort().map(tag => (
+              <option value={tag}>#{tag}</option>
+            ))}
+          </select>
+          <select id="colorFilter" class="form-select wd-filter-select">
+            <option value="">All Colors</option>
+            {filterColorOptions.map(c => (
+              <option value={c.hex}>{c.name}</option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      <!-- Compact WriteDiary-style List -->
+      <div class="wd-notes-list" id="notesGrid">
         {notes.length === 0 ? (
-          <div class="glass-card p-8 text-center w-100" style="grid-column: 1 / -1;">
-            <h5 class="text-muted">No notes yet. Click "New Note" to get started.</h5>
+          <div class="glass-card p-8 text-center">
+            <h5 class="text-muted mb-2">No notes yet</h5>
+            <p class="text-xs text-muted mb-4">Tap the pen button below to write your first note.</p>
           </div>
         ) : (
-          notes.map((note: any) => (
-            <div class="note-card glass-card p-4" 
-                 data-id={note.id} 
-                 data-title={note.title ? note.title.toLowerCase() : ''}
-                 data-content={note.content.toLowerCase()} 
-                 data-tags={note.tags ? note.tags.toLowerCase() : ''}
-                 data-color={note.color}
-                 style={`border-top: 4px solid ${note.color};`}>
-              {note.title && <h3 class="note-title-text mb-2 text-md fw-bold" style="font-weight: 700; color: var(--text-primary);">{note.title}</h3>}
-              <div class="note-content mb-3" style="white-space: pre-wrap;">{note.content}</div>
-              <div class="flex-between mt-auto pt-2 border-t border-white/5">
-                <div class="flex gap-1 flex-wrap">
-                  {note.tags && note.tags.split(',').map((tag: string) => (
-                    <span class="badge-sm" style="background:rgba(255,255,255,0.05); color:var(--text-muted);">
-                      #{tag.trim()}
-                    </span>
-                  ))}
+          notes.map((note: any) => {
+            const accent = resolveAccentColor(note.color);
+            const badgeTextColor = isLightHex(accent) ? '#111827' : '#ffffff';
+            const badge = getBadgeParts(note.updated_at || note.created_at);
+            const firstLinePreview = (note.content || '').replace(/\s+/g, ' ').trim();
+            const tagsList = note.tags
+              ? String(note.tags).split(',').map((t: string) => t.trim()).filter(Boolean)
+              : [];
+
+            return (
+              <div
+                class="note-card wd-row"
+                data-id={note.id}
+                data-color={(note.color || '#ffffff').toLowerCase()}
+                style={`border-left-color: ${accent};`}
+              >
+                <div class="wd-date-badge">
+                  <div class="wd-date-month" style={`background: ${accent}; color: ${badgeTextColor};`}>
+                    {badge.month}
+                  </div>
+                  <div class="wd-date-day">{badge.day}</div>
+                  <div class="wd-date-year">{badge.year}</div>
                 </div>
-                <div class="text-xs text-muted">
-                  {new Date(note.updated_at).toLocaleDateString()}
+
+                <div class="wd-row-body">
+                  <div class="wd-row-top">
+                    <h3 class="wd-row-title">{note.title?.trim() || 'Untitled Note'}</h3>
+                    {tagsList.length > 0 && (
+                      <div class="wd-row-tags">
+                        {tagsList.slice(0, 2).map((tag: string) => (
+                          <span class="wd-row-tag">#{tag}</span>
+                        ))}
+                        {tagsList.length > 2 && (
+                          <span class="wd-row-tag">+{tagsList.length - 2}</span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  <p class="wd-row-preview">{firstLinePreview || 'Empty note'}</p>
                 </div>
               </div>
-            </div>
-          ))
+            );
+          })
         )}
       </div>
 
-      <!-- Note Modal -->
-      <div class="modal-overlay" id="noteModal" style="display:none;">
-        <div class="modal-content">
-          <div class="modal-header">
-            <h5 class="modal-title" id="noteModalTitle">New Note</h5>
-            <button class="modal-close" onclick="document.getElementById('noteModal').style.display='none'">&times;</button>
+      <!-- Floating Write Note Button (FAB) -->
+      <button type="button" class="wd-fab" id="addNoteBtn" title="Write new note" aria-label="Write new note">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 20h9"></path>
+          <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+        </svg>
+      </button>
+
+      <!-- Full-Screen Note Modal (Read-Only View + Write/Edit Mode) -->
+      <div class="modal-overlay note-fullscreen-overlay" id="noteModal" style="display:none;">
+        <div class="modal-content note-fullscreen-content" id="noteModalContent">
+          <!-- Read-Only Full View -->
+          <div id="noteReadView" class="note-screen">
+            <div class="wd-fs-topbar">
+              <div class="flex items-center gap-3 min-w-0">
+                <button type="button" class="wd-topbar-btn" id="noteReadCloseBtn" aria-label="Back to notes">&larr;</button>
+                <span class="wd-topbar-title">Read note</span>
+              </div>
+              <div class="flex items-center gap-2">
+                <button type="button" class="wd-topbar-btn" id="noteCopyBtn" title="Copy note content">📋</button>
+                <button type="button" class="wd-topbar-pill" id="noteSwitchToEditBtn">✏️ Edit</button>
+                <button type="button" class="wd-topbar-btn" id="noteReadDelBtn" title="Delete note">🗑️</button>
+              </div>
+            </div>
+
+            <div class="wd-fs-frame" id="noteReadFrame">
+              <div class="wd-fs-inner">
+                <div class="wd-paper-card wd-meta-card">
+                  <span class="wd-meta-icon">📅</span>
+                  <span class="wd-meta-text" id="noteReadDate"></span>
+                </div>
+
+                <div class="wd-paper-card wd-meta-card">
+                  <span class="wd-meta-icon">✏️</span>
+                  <h2 class="wd-read-title-text" id="noteReadTitle">Untitled Note</h2>
+                </div>
+
+                <div class="wd-paper-card wd-tags-card" id="noteReadTagsCard" style="display:none;">
+                  <div id="noteReadTags" class="flex gap-1 flex-wrap"></div>
+                </div>
+
+                <div class="wd-paper-card wd-ruled-paper wd-ruled-read-wrap">
+                  <div id="noteReadContent" class="wd-ruled-text"></div>
+                </div>
+              </div>
+            </div>
           </div>
-          <div class="modal-body">
-            <form id="noteForm">
-              <input type="hidden" name="action" id="noteAction" value="create">
-              <input type="hidden" name="id" id="noteId" value="">
-              
-              <div class="mb-3">
-                <label class="form-label" for="noteTitle">Title</label>
-                <input type="text" id="noteTitle" name="title" class="form-control" placeholder="Note title (optional)">
-              </div>
-              
-              <div class="mb-3">
-                <label class="form-label" for="noteContent">Content *</label>
-                <textarea id="noteContent" name="content" class="form-control" rows="6" placeholder="Write your note, checklist, or reminder here..." required></textarea>
-              </div>
 
-              <div class="mb-3">
-                <label class="form-label" for="noteTags">Tags (comma-separated)</label>
-                <input type="text" id="noteTags" name="tags" class="form-control" placeholder="e.g. todo, shopping, work">
-              </div>
+          <!-- Full-Screen Write / Edit Mode -->
+          <form id="noteForm" class="note-screen" style="display:none;">
+            <input type="hidden" name="action" id="noteAction" value="create">
+            <input type="hidden" name="id" id="noteId" value="">
 
-              <div class="row mb-4">
-                <div class="col-12">
-                  <label class="form-label">Note Color Accent</label>
-                  <div class="color-picker-grid">
-                    {[
-                      { hex: '#ffffff', name: 'White' },
-                      { hex: '#ff8a80', name: 'Red' },
-                      { hex: '#ffd180', name: 'Orange' },
-                      { hex: '#ffff8d', name: 'Yellow' },
-                      { hex: '#ccff90', name: 'Green' },
-                      { hex: '#a7ffeb', name: 'Teal' },
-                      { hex: '#80d8ff', name: 'Blue' },
-                      { hex: '#cfd8dc', name: 'Grey' }
-                    ].map(c => (
+            <div class="wd-fs-topbar">
+              <div class="flex items-center gap-3 min-w-0">
+                <button type="button" class="wd-topbar-btn" id="noteEditBackBtn" aria-label="Back">&larr;</button>
+                <span class="wd-topbar-title" id="noteModalTitle">Write note</span>
+              </div>
+              <div class="flex items-center gap-2">
+                <button type="button" class="wd-topbar-btn" id="noteDelBtn" style="display:none;" title="Delete note">🗑️</button>
+                <button type="submit" class="wd-topbar-save-btn" id="noteSaveBtn" title="Save note">✓ Save</button>
+              </div>
+            </div>
+
+            <div class="wd-fs-frame" id="noteEditFrame">
+              <div class="wd-fs-inner">
+                <div class="wd-paper-card wd-meta-card">
+                  <span class="wd-meta-icon">📅</span>
+                  <span class="wd-meta-text" id="noteEditDate"></span>
+                </div>
+
+                <div class="wd-paper-card wd-meta-card">
+                  <span class="wd-meta-icon">✏️</span>
+                  <input type="text" id="noteTitle" name="title" class="wd-title-input" placeholder="Title">
+                </div>
+
+                <div class="wd-paper-card wd-ruled-paper wd-ruled-edit-wrap">
+                  <textarea id="noteContent" name="content" class="wd-ruled-textarea" placeholder="Write your note here..." required></textarea>
+                </div>
+
+                <div class="wd-paper-card wd-edit-meta-footer">
+                  <div class="wd-tags-input-wrap">
+                    <span class="wd-meta-icon" style="font-size:0.9rem;">🏷️</span>
+                    <input type="text" id="noteTags" name="tags" class="wd-tags-input" placeholder="Tags (comma-separated: todo, work)">
+                  </div>
+                  <div class="wd-color-dots" id="noteColorDots">
+                    {COLOR_PRESETS.map(c => (
                       <label class="color-option" title={c.name}>
-                        <input type="radio" name="color" value={c.hex} checked={c.hex === '#ffffff'}>
-                        <span class="color-circle" style={`background:${c.hex}; border: 1px solid var(--border-color);`}></span>
+                        <input type="radio" name="color" value={c.hex} checked={c.hex === '#6a1b9a'}>
+                        <span class="color-circle" style={`background:${c.hex};`}></span>
                       </label>
                     ))}
                   </div>
                 </div>
               </div>
-
-              <div class="flex gap-2">
-                <button type="submit" class="btn btn-primary" style="flex:1;">Save Note</button>
-                <button type="button" class="btn btn-danger btn-sm" id="noteDelBtn" style="display:none;">🗑️</button>
-              </div>
-            </form>
-          </div>
+            </div>
+          </form>
         </div>
       </div>
+
+      <script type="application/json" id="notesDataJson" set:html={JSON.stringify(notes).replace(/</g, '\\u003c')}></script>
     </main>
   ) : (
     <!-- Public SEO Landing Page -->
     <main class="container animate-fade-in pb-12">
       <div class="dashboard-hero py-12 mb-8 text-center glass-card p-8">
         <span class="badge mb-2">📝 Note taking Utility</span>
-        <h1 class="h1 mb-2" style="font-weight: 800; letter-spacing: -0.02em;">Online Quick Notes &amp; Sticky Notepad</h1>
+        <h1 class="h1 mb-2" style="font-weight: 800; letter-spacing: -0.02em;">Online Quick Notes &amp; Diary Notepad</h1>
         <p class="text-muted text-sm max-w-sm mx-auto mb-6">
-          Draft thoughts, manage checklist reminders, organize checklists, tag sticky notes, and keep your ideas saved securely on the Cloud.
+          Draft thoughts, manage checklist reminders, tag diary notes, and keep your ideas saved securely on the Cloud.
         </p>
         <div class="flex gap-3 justify-center">
           <a href="/login" class="btn btn-primary">Sign In to Dashboard</a>
@@ -203,25 +324,25 @@ const notesSchema = {
           <div class="highlight-box">
             <h3 class="h6 fw-bold mb-2">🎨 Customizable Color Accents</h3>
             <p class="text-xs text-muted leading-relaxed" style="margin: 0;">
-              Pick color themes for your cards (Red, Yellow, Blue, Green, Grey, etc.) to highlight high priority tasks and categorize projects.
+              Pick color themes for your notes to highlight priority tasks and categorize entries visually.
             </p>
           </div>
           <div class="highlight-box">
             <h3 class="h6 fw-bold mb-2">🏷️ Searchable Tags &amp; Filters</h3>
             <p class="text-xs text-muted leading-relaxed" style="margin: 0;">
-              Apply comma-separated tags to notes and filter them instantly using the tags filter. Keep your lists neat and organized.
+              Apply comma-separated tags to notes and filter them instantly using the tags filter.
             </p>
           </div>
           <div class="highlight-box">
             <h3 class="h6 fw-bold mb-2">🔍 Instant Text Search</h3>
             <p class="text-xs text-muted leading-relaxed" style="margin: 0;">
-              Find any note in seconds. Search through note contents, descriptions, and tag keywords in real-time as you type.
+              Find any note in seconds. Search through titles, note contents, and tag keywords in real-time as you type.
             </p>
           </div>
           <div class="highlight-box">
             <h3 class="h6 fw-bold mb-2">☁️ Serverless Data Sync</h3>
             <p class="text-xs text-muted leading-relaxed" style="margin: 0;">
-              Draft safe checklist logs. All modifications are instantly written to your secure personal Cloudflare database.
+              All modifications are saved privately to your Cloudflare D1 database.
             </p>
           </div>
         </div>
@@ -234,7 +355,7 @@ const notesSchema = {
           <div>
             <h3 class="h6 fw-bold mb-1">Is this notepad secure?</h3>
             <p class="text-xs text-muted leading-relaxed" style="margin: 0;">
-              Yes! Your notes are kept strictly private under your credentials and written to your secure personal database.
+              Yes! Your notes are kept strictly private under your credentials and written to your personal database.
             </p>
           </div>
           <div>
@@ -251,46 +372,249 @@ const notesSchema = {
 
 <script>
   const modal = document.getElementById('noteModal');
-  const form = document.getElementById('noteForm') as HTMLFormElement;
-  const addBtn = document.getElementById('addNoteBtn');
-  const searchInput = document.getElementById('noteSearch') as HTMLInputElement;
-  const tagFilter = document.getElementById('tagFilter') as HTMLSelectElement;
-  const colorFilter = document.getElementById('colorFilter') as HTMLSelectElement;
+  const form = document.getElementById('noteForm') as HTMLFormElement | null;
+  const addFabBtn = document.getElementById('addNoteBtn');
+  const addTopBtn = document.getElementById('addNoteBtnTop');
+  const searchInput = document.getElementById('noteSearch') as HTMLInputElement | null;
+  const tagFilter = document.getElementById('tagFilter') as HTMLSelectElement | null;
+  const colorFilter = document.getElementById('colorFilter') as HTMLSelectElement | null;
+  const searchBarPanel = document.getElementById('searchBarPanel');
+  const toggleSearchBtn = document.getElementById('toggleSearchBtn');
 
-  function showModal() { modal!.style.display = 'flex'; }
-  function hideModal() { modal!.style.display = 'none'; }
+  const readView = document.getElementById('noteReadView') as HTMLElement | null;
+  const readFrame = document.getElementById('noteReadFrame') as HTMLElement | null;
+  const editFrame = document.getElementById('noteEditFrame') as HTMLElement | null;
 
-  addBtn?.addEventListener('click', () => {
-    form.reset();
-    document.getElementById('noteModalTitle')!.textContent = 'New Note';
-    (document.getElementById('noteAction') as HTMLInputElement).value = 'create';
-    (document.getElementById('noteId') as HTMLInputElement).value = '';
-    (document.getElementById('noteTitle') as HTMLInputElement).value = '';
-    document.getElementById('noteDelBtn')!.style.display = 'none';
+  const notesMap = new Map<string, any>();
+  const notesJsonEl = document.getElementById('notesDataJson');
+  if (notesJsonEl?.textContent) {
+    try {
+      const parsedNotes = JSON.parse(notesJsonEl.textContent);
+      if (Array.isArray(parsedNotes)) {
+        parsedNotes.forEach(n => notesMap.set(String(n.id), n));
+      }
+    } catch {}
+  }
+
+  let activeNoteId: string | null = null;
+  let openedFromReadView = false;
+
+  function resolveAccent(rawColor: string | null | undefined): string {
+    const c = (rawColor || '').trim().toLowerCase();
+    if (!c || c === '#ffffff') return '#6a1b9a';
+    return rawColor!.trim();
+  }
+
+  function formatFullDate(dateStr?: string | null): string {
+    const d = dateStr
+      ? new Date(dateStr.includes('T') ? dateStr : dateStr.replace(' ', 'T') + 'Z')
+      : new Date();
+    const safe = isNaN(d.getTime()) ? new Date() : d;
+    return safe.toLocaleDateString('en-US', {
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+    });
+  }
+
+  function showModal() {
+    if (!modal) return;
+    modal.style.display = 'flex';
+    document.body.style.overflow = 'hidden';
+  }
+
+  function hideModal() {
+    if (!modal) return;
+    modal.style.display = 'none';
+    document.body.style.overflow = '';
+  }
+
+  function openReadView(id: string) {
+    const note = notesMap.get(id);
+    if (!note || !readView || !form) return;
+    activeNoteId = id;
+    openedFromReadView = false;
+
+    const accent = resolveAccent(note.color);
+    if (readFrame) readFrame.style.background = accent;
+
+    const readDateEl = document.getElementById('noteReadDate');
+    if (readDateEl) readDateEl.textContent = formatFullDate(note.updated_at || note.created_at);
+
+    const readTitleEl = document.getElementById('noteReadTitle');
+    if (readTitleEl) readTitleEl.textContent = note.title?.trim() || 'Untitled Note';
+
+    const readContentEl = document.getElementById('noteReadContent');
+    if (readContentEl) readContentEl.textContent = note.content || '';
+
+    const readTagsCard = document.getElementById('noteReadTagsCard');
+    const readTagsEl = document.getElementById('noteReadTags');
+    if (readTagsEl && readTagsCard) {
+      readTagsEl.innerHTML = '';
+      if (note.tags) {
+        String(note.tags).split(',').map(t => t.trim()).filter(Boolean).forEach(tag => {
+          const span = document.createElement('span');
+          span.className = 'wd-read-tag';
+          span.textContent = `#${tag}`;
+          readTagsEl.appendChild(span);
+        });
+      }
+      readTagsCard.style.display = readTagsEl.children.length > 0 ? 'flex' : 'none';
+    }
+
+    readView.style.display = 'flex';
+    form.style.display = 'none';
     showModal();
+  }
+
+  function setFormFrameColor(hex: string) {
+    if (editFrame) editFrame.style.background = resolveAccent(hex);
+  }
+
+  function openEditView(note?: any, fromRead: boolean = false) {
+    if (!readView || !form) return;
+    form.reset();
+    openedFromReadView = fromRead;
+
+    // Remove any temporary legacy color radio added from an older edit
+    form.querySelectorAll('.legacy-color-opt').forEach(el => el.remove());
+
+    if (note) {
+      activeNoteId = String(note.id);
+      const rawColor = (note.color || '#6a1b9a').trim();
+      setFormFrameColor(rawColor);
+
+      document.getElementById('noteModalTitle')!.textContent = 'Edit note';
+      (document.getElementById('noteAction') as HTMLInputElement).value = 'update';
+      (document.getElementById('noteId') as HTMLInputElement).value = String(note.id);
+      (document.getElementById('noteTitle') as HTMLInputElement).value = note.title || '';
+      (document.getElementById('noteContent') as HTMLTextAreaElement).value = note.content || '';
+      (document.getElementById('noteTags') as HTMLInputElement).value = note.tags || '';
+
+      const editDateEl = document.getElementById('noteEditDate');
+      if (editDateEl) editDateEl.textContent = formatFullDate(note.updated_at || note.created_at);
+
+      let radio = form.querySelector(`input[name="color"][value="${rawColor}"]`) as HTMLInputElement | null;
+      if (!radio) {
+        // Preserve legacy pastel color when editing an existing note
+        const dotsContainer = document.getElementById('noteColorDots');
+        if (dotsContainer) {
+          const label = document.createElement('label');
+          label.className = 'color-option legacy-color-opt';
+          label.title = 'Current Color';
+          const input = document.createElement('input');
+          input.type = 'radio';
+          input.name = 'color';
+          input.value = rawColor;
+          input.checked = true;
+          const span = document.createElement('span');
+          span.className = 'color-circle';
+          span.style.background = rawColor;
+          label.appendChild(input);
+          label.appendChild(span);
+          dotsContainer.appendChild(label);
+          radio = input;
+        }
+      }
+      if (radio) radio.checked = true;
+
+      document.getElementById('noteDelBtn')!.style.display = 'inline-flex';
+    } else {
+      activeNoteId = null;
+      setFormFrameColor('#6a1b9a');
+      document.getElementById('noteModalTitle')!.textContent = 'Write note';
+      (document.getElementById('noteAction') as HTMLInputElement).value = 'create';
+      (document.getElementById('noteId') as HTMLInputElement).value = '';
+      (document.getElementById('noteTitle') as HTMLInputElement).value = '';
+      const editDateEl = document.getElementById('noteEditDate');
+      if (editDateEl) editDateEl.textContent = formatFullDate();
+      document.getElementById('noteDelBtn')!.style.display = 'none';
+    }
+
+    readView.style.display = 'none';
+    form.style.display = 'flex';
+    showModal();
+  }
+
+  // Live preview of outer frame color when picking a color dot
+  form?.addEventListener('change', (e) => {
+    const target = e.target as HTMLInputElement;
+    if (target?.name === 'color') {
+      setFormFrameColor(target.value);
+    }
   });
+
+  toggleSearchBtn?.addEventListener('click', () => {
+    if (!searchBarPanel) return;
+    const isHidden = searchBarPanel.classList.contains('wd-search-collapsed');
+    searchBarPanel.classList.toggle('wd-search-collapsed', !isHidden);
+    if (isHidden) searchInput?.focus();
+  });
+
+  addFabBtn?.addEventListener('click', () => openEditView());
+  addTopBtn?.addEventListener('click', () => openEditView());
 
   document.querySelectorAll('.note-card').forEach(card => {
     card.addEventListener('click', () => {
-      const id = card.getAttribute('data-id');
-      const title = card.getAttribute('data-title') || '';
-      const content = card.querySelector('.note-content')?.textContent;
-      const tags = Array.from(card.querySelectorAll('.badge-sm')).map(b => b.textContent?.replace('#', '')).join(', ');
-      const color = card.getAttribute('data-color');
-
-      document.getElementById('noteModalTitle')!.textContent = 'Edit Note';
-      (document.getElementById('noteAction') as HTMLInputElement).value = 'update';
-      (document.getElementById('noteId') as HTMLInputElement).value = id!;
-      (document.getElementById('noteTitle') as HTMLInputElement).value = title;
-      (document.getElementById('noteContent') as HTMLTextAreaElement).value = content!;
-      (document.getElementById('noteTags') as HTMLInputElement).value = tags;
-      
-      const radio = form.querySelector(`input[name="color"][value="${color}"]`) as HTMLInputElement;
-      if (radio) radio.checked = true;
-
-      document.getElementById('noteDelBtn')!.style.display = 'block';
-      showModal();
+      const id = card.getAttribute('data-id') || '';
+      openReadView(id);
     });
+  });
+
+  document.getElementById('noteSwitchToEditBtn')?.addEventListener('click', () => {
+    if (!activeNoteId) return;
+    const note = notesMap.get(activeNoteId);
+    if (note) openEditView(note, true);
+  });
+
+  document.getElementById('noteEditBackBtn')?.addEventListener('click', () => {
+    if (openedFromReadView && activeNoteId) {
+      openReadView(activeNoteId);
+    } else {
+      hideModal();
+    }
+  });
+
+  document.getElementById('noteReadCloseBtn')?.addEventListener('click', hideModal);
+
+  document.getElementById('noteCopyBtn')?.addEventListener('click', async () => {
+    if (!activeNoteId) return;
+    const note = notesMap.get(activeNoteId);
+    const btn = document.getElementById('noteCopyBtn');
+    if (note && btn) {
+      await navigator.clipboard.writeText(note.content || '');
+      const orig = btn.textContent;
+      btn.textContent = '✅';
+      setTimeout(() => { btn.textContent = orig; }, 1500);
+    }
+  });
+
+  async function deleteNoteById(id: string, btn: HTMLButtonElement | null) {
+    if (!id || !confirm('Delete this note?')) return;
+    const restore = (window as any).__setBtnLoading?.(btn, '...');
+    try {
+      const res = await fetch('/api/notes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'delete', id })
+      });
+      const result = await res.json().catch(() => ({}));
+      if (res.ok && result.success !== false) {
+        (window as any).__startNavProgress?.();
+        window.location.reload();
+      } else {
+        restore?.();
+        alert(result.message || 'Failed to delete note.');
+      }
+    } catch {
+      restore?.();
+      alert('Network error while deleting note.');
+    }
+  }
+
+  document.getElementById('noteReadDelBtn')?.addEventListener('click', () => {
+    if (activeNoteId) deleteNoteById(activeNoteId, document.getElementById('noteReadDelBtn') as HTMLButtonElement | null);
   });
 
   form?.addEventListener('submit', async (e) => {
@@ -301,44 +625,52 @@ const notesSchema = {
       ...rawData,
       tags: (rawData.tags as string).split(',').map(t => t.trim()).filter(t => t !== '')
     };
-    
-    const res = await fetch('/api/notes', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data)
-    });
-    
-    if (res.ok) window.location.reload();
+    const btn = document.getElementById('noteSaveBtn') as HTMLButtonElement | null;
+    const restore = (window as any).__setBtnLoading?.(btn, 'Saving...');
+
+    try {
+      const res = await fetch('/api/notes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data)
+      });
+      const result = await res.json().catch(() => ({}));
+      if (res.ok && result.success !== false) {
+        (window as any).__startNavProgress?.();
+        window.location.reload();
+      } else {
+        restore?.();
+        alert(result.message || 'Failed to save note.');
+      }
+    } catch {
+      restore?.();
+      alert('Network error while saving note.');
+    }
   });
 
-  document.getElementById('noteDelBtn')?.addEventListener('click', async () => {
-    if (!confirm('Delete this note?')) return;
+  document.getElementById('noteDelBtn')?.addEventListener('click', () => {
     const id = (document.getElementById('noteId') as HTMLInputElement).value;
-    const res = await fetch('/api/notes', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'delete', id })
-    });
-    if (res.ok) window.location.reload();
+    deleteNoteById(id, document.getElementById('noteDelBtn') as HTMLButtonElement | null);
   });
 
   function filterNotes() {
-    const query = searchInput.value.toLowerCase();
-    const tag = tagFilter.value.toLowerCase();
-    const color = colorFilter.value;
-    
+    const query = (searchInput?.value || '').toLowerCase();
+    const tag = (tagFilter?.value || '').toLowerCase();
+    const color = (colorFilter?.value || '').toLowerCase();
+
     document.querySelectorAll('.note-card').forEach(card => {
       const c = card as HTMLElement;
-      const title = c.dataset.title || '';
-      const content = c.dataset.content || '';
-      const tags = c.dataset.tags || '';
-      const cardColor = c.dataset.color || '';
-      
+      const note = notesMap.get(c.dataset.id || '');
+      const title = (note?.title || '').toLowerCase();
+      const content = (note?.content || '').toLowerCase();
+      const tags = (note?.tags || '').toLowerCase();
+      const cardColor = (note?.color || c.dataset.color || '').toLowerCase();
+
       const matchesSearch = title.includes(query) || content.includes(query) || tags.includes(query);
-      const matchesTag = tag === '' || tags.includes(tag);
+      const matchesTag = tag === '' || tags.split(',').map((t: string) => t.trim()).includes(tag);
       const matchesColor = color === '' || cardColor === color;
-      
-      c.style.display = (matchesSearch && matchesTag && matchesColor) ? 'block' : 'none';
+
+      c.style.display = (matchesSearch && matchesTag && matchesColor) ? 'flex' : 'none';
     });
   }
 
@@ -346,50 +678,484 @@ const notesSchema = {
   tagFilter?.addEventListener('change', filterNotes);
   colorFilter?.addEventListener('change', filterNotes);
 
-  modal?.addEventListener('click', (e) => {
-    if (e.target === modal) hideModal();
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && modal?.style.display === 'flex') {
+      hideModal();
+    }
   });
 </script>
 
 <style>
-  .notes-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-    gap: 1rem;
+  .wd-page-wrap {
+    padding-bottom: 5.5rem;
+    max-width: 900px;
   }
-  .note-card {
+  .wd-list-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.75rem 1rem;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-md) var(--radius-md) 0 0;
+  }
+  .wd-header-icon {
+    font-size: 1.25rem;
+  }
+  .wd-header-title {
+    font-size: 1.15rem;
+    font-weight: 700;
+    margin: 0;
+    color: var(--text-primary);
+  }
+  .wd-count-pill {
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 0.15rem 0.5rem;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--accent-primary) 18%, transparent);
+    color: var(--accent-primary);
+  }
+  .wd-icon-btn {
+    background: none;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    padding: 0.35rem 0.6rem;
     cursor: pointer;
-    transition: transform 0.2s;
+    font-size: 0.95rem;
+    color: var(--text-primary);
+  }
+  .wd-search-bar {
+    display: flex;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    padding: 0.6rem 0.85rem;
+    background: var(--bg-surface);
+    border-left: 1px solid var(--border-color);
+    border-right: 1px solid var(--border-color);
+    border-bottom: 1px solid var(--border-color);
+  }
+  .wd-search-bar.wd-search-collapsed {
+    display: none;
+  }
+  .wd-search-input {
+    flex: 1;
+    min-width: 180px;
+    padding: 0.45rem 0.75rem;
+    font-size: 0.85rem;
+  }
+  .wd-filter-row {
+    display: flex;
+    gap: 0.5rem;
+  }
+  .wd-filter-select {
+    width: auto;
+    padding: 0.45rem 1.8rem 0.45rem 0.65rem;
+    font-size: 0.82rem;
+  }
+
+  /* WriteDiary Compact Row List */
+  .wd-notes-list {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-color);
+    border-top: none;
+    border-radius: 0 0 var(--radius-md) var(--radius-md);
+    overflow: hidden;
+  }
+  .wd-row {
+    display: flex;
+    align-items: center;
+    gap: 0.85rem;
+    padding: 0.65rem 0.9rem;
+    border-bottom: 1px solid var(--border-color);
+    border-left: 4px solid #6a1b9a;
+    cursor: pointer;
+    transition: background 0.15s;
+  }
+  .wd-row:last-child {
+    border-bottom: none;
+  }
+  .wd-row:hover {
+    background: var(--bg-surface-hover);
+  }
+  .wd-date-badge {
+    width: 50px;
+    flex-shrink: 0;
+    border-radius: 6px;
+    overflow: hidden;
+    border: 1px solid var(--border-color);
+    background: var(--bg-base);
+    text-align: center;
+    line-height: 1.1;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+  }
+  .wd-date-month {
+    font-size: 0.62rem;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    padding: 2px 0;
+    text-transform: uppercase;
+  }
+  .wd-date-day {
+    font-size: 1.05rem;
+    font-weight: 800;
+    color: var(--text-primary);
+    padding-top: 3px;
+  }
+  .wd-date-year {
+    font-size: 0.58rem;
+    color: var(--text-muted);
+    padding-bottom: 3px;
+  }
+  .wd-row-body {
+    flex: 1;
+    min-width: 0;
+  }
+  .wd-row-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-bottom: 0.15rem;
+  }
+  .wd-row-title {
+    font-size: 0.96rem;
+    font-weight: 700;
+    color: var(--text-primary);
+    margin: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .wd-row-tags {
+    display: flex;
+    gap: 0.25rem;
+    flex-shrink: 0;
+  }
+  .wd-row-tag {
+    font-size: 0.65rem;
+    padding: 0.1rem 0.4rem;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--accent-primary) 12%, transparent);
+    color: var(--text-muted);
+  }
+  .wd-row-preview {
+    margin: 0;
+    font-size: 0.82rem;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Floating Action Button */
+  .wd-fab {
+    position: fixed;
+    right: 22px;
+    bottom: 24px;
+    width: 56px;
+    height: 56px;
+    border-radius: 50%;
+    border: none;
+    background: linear-gradient(135deg, #8e24aa, #ad1457);
+    color: #ffffff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    box-shadow: 0 6px 20px rgba(142, 36, 170, 0.45);
+    z-index: 900;
+    transition: transform 0.15s ease, box-shadow 0.15s ease;
+  }
+  .wd-fab:hover {
+    transform: scale(1.06);
+    box-shadow: 0 8px 24px rgba(142, 36, 170, 0.55);
+  }
+  .wd-fab:active {
+    transform: scale(0.95);
+  }
+
+  /* Full-Screen Read & Edit Modal (WriteDiary Layout) */
+  .note-fullscreen-overlay {
+    padding: 0 !important;
+    align-items: stretch !important;
+    justify-content: stretch !important;
+  }
+  .note-fullscreen-content {
+    width: 100vw !important;
+    max-width: 100vw !important;
+    height: 100vh !important;
+    height: 100dvh !important;
+    max-height: 100dvh !important;
+    border-radius: 0 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: none !important;
     display: flex;
     flex-direction: column;
-    min-height: 180px;
+    overflow: hidden !important;
+    background: #1f1f1f;
   }
-  .note-card:hover {
-    transform: translateY(-4px);
+  .note-screen {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    width: 100%;
+    min-height: 0;
   }
-  .color-picker-grid {
-    display: grid;
-    grid-template-columns: repeat(8, 1fr);
+  .wd-fs-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.7rem 1rem;
+    background: #212121;
+    color: #ffffff;
+    flex-shrink: 0;
     gap: 0.5rem;
+  }
+  .wd-topbar-title {
+    font-size: 1.05rem;
+    font-weight: 600;
+    color: #ffffff;
+  }
+  .wd-topbar-btn {
+    background: transparent;
+    border: none;
+    color: #ffffff;
+    font-size: 1.2rem;
+    line-height: 1;
+    padding: 0.35rem 0.55rem;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .wd-topbar-btn:hover {
+    background: rgba(255, 255, 255, 0.12);
+  }
+  .wd-topbar-pill {
+    background: rgba(255, 255, 255, 0.16);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    color: #ffffff;
+    font-size: 0.82rem;
+    font-weight: 600;
+    padding: 0.35rem 0.75rem;
+    border-radius: 999px;
+    cursor: pointer;
+  }
+  .wd-topbar-save-btn {
+    background: #ffffff;
+    border: none;
+    color: #111827;
+    font-size: 0.85rem;
+    font-weight: 700;
+    padding: 0.4rem 0.9rem;
+    border-radius: 999px;
+    cursor: pointer;
+  }
+  .wd-fs-frame {
+    flex: 1;
+    min-height: 0;
+    background: #6a1b9a;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .wd-fs-inner {
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    max-width: 920px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .wd-paper-card {
+    background: #ffffff;
+    color: #1f2937;
+    border-radius: 8px;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14);
+  }
+  :global([data-theme="dark"]) .wd-paper-card {
+    background: #171923;
+    color: #f1f5f9;
+  }
+  .wd-meta-card {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    padding: 0.65rem 0.9rem;
+    flex-shrink: 0;
+  }
+  .wd-meta-icon {
+    font-size: 1rem;
+    opacity: 0.75;
+    flex-shrink: 0;
+  }
+  .wd-meta-text {
+    font-size: 0.9rem;
+    font-weight: 500;
+  }
+  .wd-read-title-text {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 700;
+    color: inherit;
+    word-break: break-word;
+  }
+  .wd-title-input {
+    border: none;
+    outline: none;
+    background: transparent;
+    color: inherit;
+    font-size: 0.98rem;
+    font-weight: 600;
+    width: 100%;
+  }
+  .wd-tags-card {
+    padding: 0.5rem 0.9rem;
+    flex-shrink: 0;
+  }
+  .wd-read-tag {
+    font-size: 0.72rem;
+    padding: 0.15rem 0.5rem;
+    border-radius: 999px;
+    background: rgba(142, 36, 170, 0.12);
+    color: #8e24aa;
+    font-weight: 600;
+  }
+  :global([data-theme="dark"]) .wd-read-tag {
+    background: rgba(192, 132, 252, 0.16);
+    color: #e9d5ff;
+  }
+
+  /* Ruled Notebook Paper */
+  .wd-ruled-paper {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .wd-ruled-read-wrap {
+    overflow-y: auto;
+  }
+  .wd-ruled-text,
+  .wd-ruled-textarea {
+    width: 100%;
+    flex: 1;
+    min-height: 100%;
+    padding: 6px 14px 28px 14px;
+    font-size: 0.96rem;
+    line-height: 28px;
+    background-image: repeating-linear-gradient(
+      to bottom,
+      transparent 0,
+      transparent 27px,
+      rgba(148, 163, 184, 0.35) 27px,
+      rgba(148, 163, 184, 0.35) 28px
+    );
+    background-size: 100% 28px;
+    background-position: 0 6px;
+    background-attachment: local;
+  }
+  :global([data-theme="dark"]) .wd-ruled-text,
+  :global([data-theme="dark"]) .wd-ruled-textarea {
+    background-image: repeating-linear-gradient(
+      to bottom,
+      transparent 0,
+      transparent 27px,
+      rgba(255, 255, 255, 0.09) 27px,
+      rgba(255, 255, 255, 0.09) 28px
+    );
+  }
+  .wd-ruled-text {
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .wd-ruled-textarea {
+    border: none;
+    outline: none;
+    resize: none;
+    background-color: transparent;
+    color: inherit;
+    font-family: inherit;
+    overflow-y: auto;
+  }
+
+  .wd-edit-meta-footer {
+    padding: 0.5rem 0.85rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+  }
+  .wd-tags-input-wrap {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex: 1;
+    min-width: 160px;
+  }
+  .wd-tags-input {
+    border: none;
+    outline: none;
+    background: transparent;
+    color: inherit;
+    font-size: 0.82rem;
+    width: 100%;
+  }
+  .wd-color-dots {
+    display: flex;
+    gap: 0.4rem;
+    align-items: center;
   }
   .color-option {
     cursor: pointer;
     position: relative;
+    display: inline-flex;
   }
   .color-option input {
     position: absolute;
     opacity: 0;
+    pointer-events: none;
   }
   .color-circle {
     display: block;
-    width: 100%;
-    aspect-ratio: 1;
+    width: 22px;
+    height: 22px;
     border-radius: 50%;
     border: 2px solid transparent;
-    transition: all 0.2s;
+    transition: transform 0.15s, border-color 0.15s;
   }
   .color-option input:checked + .color-circle {
-    border-color: var(--accent-primary);
-    transform: scale(1.1);
+    border-color: #111827;
+    box-shadow: 0 0 0 2px #ffffff;
+    transform: scale(1.15);
+  }
+  :global([data-theme="dark"]) .color-option input:checked + .color-circle {
+    border-color: #ffffff;
+    box-shadow: 0 0 0 2px #171923;
+  }
+
+  @media (max-width: 768px) {
+    .wd-desktop-add-btn {
+      display: none;
+    }
+    .wd-fab {
+      bottom: 76px;
+      right: 18px;
+    }
+    .wd-row {
+      padding: 0.6rem 0.75rem;
+    }
+    .wd-filter-row {
+      width: 100%;
+    }
+    .wd-filter-select {
+      flex: 1;
+    }
   }
 </style>

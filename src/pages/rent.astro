@@ -1,0 +1,1076 @@
+---
+import Layout from '../components/Layout.astro';
+import {
+  getDB,
+  getRentProperties,
+  getRentChargesForMonth,
+  getRentPaymentsForMonth,
+  recordToolUsageBackground,
+} from '../lib/db';
+import { daysInMonth, getLocalDateString } from '../lib/milk';
+
+const user = Astro.locals.user;
+const isLoggedIn = !!user;
+
+const now = new Date();
+const url = new URL(Astro.request.url);
+let month = parseInt(url.searchParams.get('m') || '', 10);
+let year = parseInt(url.searchParams.get('y') || '', 10);
+if (!month || month < 1 || month > 12) month = now.getMonth() + 1;
+if (!year) year = now.getFullYear();
+
+const rentMonth = `${year}-${String(month).padStart(2, '0')}`;
+const monthStart = `${rentMonth}-01`;
+const monthEnd = `${rentMonth}-${String(daysInMonth(year, month)).padStart(2, '0')}`;
+const monthNames = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+const monthName = monthNames[month - 1];
+const todayLocal = getLocalDateString();
+
+interface PropertyRow {
+  prop: any;
+  baseRent: number;
+  additions: number;
+  deductions: number;
+  netPayable: number;
+  totalPaid: number;
+  balanceDue: number;
+  status: 'paid' | 'overpaid' | 'partial' | 'due' | 'none';
+  agreementDaysLeft: number | null;
+  checklistCount: number;
+}
+
+let properties: any[] = [];
+let charges: any[] = [];
+let payments: any[] = [];
+let propertyRows: PropertyRow[] = [];
+let summary = {
+  activeUnits: 0,
+  totalPayable: 0,
+  totalPaid: 0,
+  totalPending: 0,
+  totalDeposit: 0,
+};
+
+if (isLoggedIn) {
+  const db = getDB(Astro);
+  recordToolUsageBackground(Astro, db, user.userId, 'rent');
+
+  const [propsRes, chargesRes, paymentsRes] = await Promise.all([
+    getRentProperties(db, user.userId),
+    getRentChargesForMonth(db, user.userId, rentMonth),
+    getRentPaymentsForMonth(db, user.userId, rentMonth),
+  ]);
+
+  properties = propsRes as any[];
+  charges = chargesRes as any[];
+  payments = paymentsRes as any[];
+
+  const chargesByProp = new Map<number, any[]>();
+  for (const c of charges) {
+    const pid = Number(c.property_id);
+    let list = chargesByProp.get(pid);
+    if (!list) {
+      list = [];
+      chargesByProp.set(pid, list);
+    }
+    list.push(c);
+  }
+
+  const paidByProp = new Map<number, number>();
+  for (const p of payments) {
+    const pid = Number(p.property_id);
+    paidByProp.set(pid, (paidByProp.get(pid) || 0) + (Number(p.amount) || 0));
+  }
+
+  const todayMs = new Date(todayLocal + 'T00:00:00Z').getTime();
+
+  for (const prop of properties) {
+    const propCharges = chargesByProp.get(Number(prop.id)) || [];
+    const totalPaid = paidByProp.get(Number(prop.id)) || 0;
+
+    if (!prop.active && propCharges.length === 0 && totalPaid === 0) {
+      continue;
+    }
+
+    if (prop.active) {
+      summary.activeUnits += 1;
+      summary.totalDeposit += Number(prop.security_deposit) || 0;
+    }
+
+    const startedBeforeEnd = !prop.agreement_start || prop.agreement_start <= monthEnd;
+    const baseRent = prop.active && startedBeforeEnd ? Number(prop.monthly_rent) || 0 : 0;
+
+    let additions = 0;
+    let deductions = 0;
+    for (const c of propCharges) {
+      const amt = Number(c.amount) || 0;
+      if (c.charge_type === 'deduction') deductions += amt;
+      else additions += amt;
+    }
+
+    const netPayable = Math.max(0, baseRent + additions - deductions);
+    const balanceDue = netPayable - totalPaid;
+
+    let status: PropertyRow['status'] = 'none';
+    if (netPayable === 0 && totalPaid === 0) status = 'none';
+    else if (balanceDue < 0) status = 'overpaid';
+    else if (balanceDue === 0) status = 'paid';
+    else if (totalPaid > 0) status = 'partial';
+    else status = 'due';
+
+    let agreementDaysLeft: number | null = null;
+    if (prop.agreement_end) {
+      const endMs = new Date(prop.agreement_end + 'T00:00:00Z').getTime();
+      if (!isNaN(endMs)) {
+        agreementDaysLeft = Math.ceil((endMs - todayMs) / (1000 * 60 * 60 * 24));
+      }
+    }
+
+    let checklistCount = 0;
+    try {
+      const cl = JSON.parse(prop.checklist_json || '{}');
+      checklistCount = Object.values(cl).filter(Boolean).length;
+    } catch {}
+
+    summary.totalPayable += netPayable;
+    summary.totalPaid += totalPaid;
+    if (balanceDue > 0) summary.totalPending += balanceDue;
+
+    propertyRows.push({
+      prop,
+      baseRent,
+      additions,
+      deductions,
+      netPayable,
+      totalPaid,
+      balanceDue,
+      status,
+      agreementDaysLeft,
+      checklistCount,
+    });
+  }
+}
+
+function formatDateDisplay(dStr: string | null) {
+  if (!dStr) return '-';
+  return new Date(dStr + 'T00:00:00Z').toLocaleDateString('en-IN', {
+    timeZone: 'UTC',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+const rentSchema = {
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "Can both landlords and tenants use the Rent Ledger?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Yes! Each property/unit can be configured as Landlord (collecting rent) or Tenant (paying rent), with security deposit, due date, and lease expiry tracking."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Can I add electricity bills, maintenance, or repair deductions?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Yes. You can log utility bills, maintenance charges, repairs, or repair deductions per month, and the net rent due recalculates automatically."
+      }
+    }
+  ]
+};
+---
+<Layout
+  title={`Rent Ledger - ${monthName} ${year} | My Dashboard`}
+  description="Track monthly rent payments, tenant and landlord agreements, security deposits, utility bills, repair deductions, and WhatsApp rent receipts."
+  keywords="rent ledger, tenant rent tracker, landlord rent register, monthly rent receipt, security deposit tracker, lease agreement checklist"
+  schema={rentSchema}
+  accentColor="#db2777"
+>
+  {isLoggedIn ? (
+    <main class="container animate-fade-in pb-12">
+      <!-- Header -->
+      <div class="flex-between mb-4 flex-wrap gap-3">
+        <div>
+          <h1 class="h2 mb-1">🏠 Rent Ledger</h1>
+          <p class="text-muted text-sm">{monthName} {year} &mdash; Track rent, utilities, deposits, and lease agreements.</p>
+        </div>
+        <div class="flex gap-2 flex-wrap">
+          {properties.length > 0 && (
+            <>
+              <button type="button" class="btn btn-secondary" id="openChargeModalBtn">⚡ Utility / Repair</button>
+              <button type="button" class="btn btn-success" id="openPayModalBtn">💵 Record Rent</button>
+            </>
+          )}
+          <button type="button" class="btn btn-primary" id="addPropBtn">+ Add Property / Unit</button>
+        </div>
+      </div>
+
+      <!-- Period Selector & Filters -->
+      <div class="glass-card mb-4 p-3">
+        <div class="flex-between flex-wrap gap-3">
+          <form method="GET" class="flex gap-2 items-center flex-wrap">
+            <strong class="text-muted text-xs" style="text-transform:uppercase;letter-spacing:0.04em;">📅 Period:</strong>
+            <select name="m" class="form-select" style="width:auto;" onchange="this.form.submit()">
+              {monthNames.map((name, i) => (
+                <option value={i + 1} selected={i + 1 === month}>{name}</option>
+              ))}
+            </select>
+            <select name="y" class="form-select" style="width:auto;" onchange="this.form.submit()">
+              {Array.from({ length: (now.getFullYear() + 1) - 2020 + 1 }, (_, i) => now.getFullYear() + 1 - i).map(y => (
+                <option value={y} selected={y === year}>{y}</option>
+              ))}
+            </select>
+          </form>
+
+          <div class="flex gap-2 flex-1 flex-wrap" style="min-width:220px;">
+            <input type="text" id="propSearch" class="form-control flex-1" placeholder="Search property, tenant, or landlord...">
+            <select id="statusFilter" class="form-select" style="width:auto;">
+              <option value="">All Status</option>
+              <option value="due">Pending Due</option>
+              <option value="paid">Settled / Paid</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- Summary Cards -->
+      <div class="grid gap-3 mb-6" style="grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));">
+        <div class="glass-card p-3">
+          <span class="text-xs text-muted block">Active Units</span>
+          <strong class="h3 mb-0">{summary.activeUnits}</strong>
+        </div>
+        <div class="glass-card p-3">
+          <span class="text-xs text-muted block">Net Payable ({monthName})</span>
+          <strong class="h3 mb-0">₹{summary.totalPayable.toFixed(0)}</strong>
+        </div>
+        <div class="glass-card p-3">
+          <span class="text-xs text-muted block">Paid / Collected</span>
+          <strong class="h3 mb-0" style="color: var(--accent-success);">₹{summary.totalPaid.toFixed(0)}</strong>
+        </div>
+        <div class="glass-card p-3">
+          <span class="text-xs text-muted block">Pending Balance</span>
+          <strong class="h3 mb-0" style={`color: ${summary.totalPending > 0 ? 'var(--accent-danger)' : 'var(--accent-success)'};`}>
+            ₹{summary.totalPending.toFixed(0)}
+          </strong>
+        </div>
+        <div class="glass-card p-3">
+          <span class="text-xs text-muted block">Security Deposits</span>
+          <strong class="h3 mb-0" style="color: var(--accent-secondary);">₹{summary.totalDeposit.toFixed(0)}</strong>
+        </div>
+      </div>
+
+      <!-- Property / Unit Cards -->
+      {propertyRows.length === 0 ? (
+        <div class="glass-card p-8 text-center mb-6">
+          <span style="font-size:2.8rem; display:block;" class="mb-3">🏠</span>
+          <h3 class="h4 mb-2">No Rent Profiles Yet</h3>
+          <p class="text-sm text-muted mb-4">Add a rented flat, house, or shop with tenant/landlord info, deposit, and lease dates.</p>
+          <button type="button" class="btn btn-primary" onclick="document.getElementById('addPropBtn').click()">+ Add First Property / Unit</button>
+        </div>
+      ) : (
+        <div class="grid gap-4 mb-6" id="propsGrid" style="grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));">
+          {propertyRows.map(row => {
+            const p = row.prop;
+            const statusBadge =
+              row.status === 'paid'
+                ? { text: 'PAID', cls: 'badge-paid' }
+                : row.status === 'overpaid'
+                ? { text: `ADVANCE ₹${Math.abs(row.balanceDue).toFixed(0)}`, cls: 'badge-paid' }
+                : row.status === 'partial'
+                ? { text: `DUE ₹${row.balanceDue.toFixed(0)}`, cls: 'badge-partial' }
+                : row.status === 'due'
+                ? { text: `DUE ₹${row.balanceDue.toFixed(0)}`, cls: 'badge-due' }
+                : { text: 'NO CHARGE', cls: 'badge-muted' };
+
+            const netAdjustment = row.additions - row.deductions;
+            const searchText = `${p.property_name} ${p.party_name || ''} ${p.phone || ''} ${p.role}`.toLowerCase();
+            const bucket = row.balanceDue > 0 ? 'due' : 'paid';
+
+            return (
+              <div
+                class="glass-card p-4 flex flex-col rent-card"
+                data-search={searchText}
+                data-bucket={bucket}
+                style={`border-top: 4px solid ${row.balanceDue > 0 ? '#f43f5e' : '#db2777'};`}
+              >
+                <div class="flex-between mb-2 gap-2">
+                  <div class="flex gap-1 items-center flex-wrap">
+                    <span class={`status-pill ${statusBadge.cls}`}>{statusBadge.text}</span>
+                    <span class="badge-sm" style="background:rgba(219,39,119,0.14); color:#f472b6; font-weight:700; text-transform:uppercase;">
+                      {p.role}
+                    </span>
+                  </div>
+                  <div class="flex gap-1 items-center">
+                    <button type="button" class="btn-icon btn-icon-sm checklist-btn" data-id={p.id} title="Lease Checklist">📋</button>
+                    <button type="button" class="btn-icon btn-icon-sm edit-prop-btn" data-id={p.id} title="Edit Property">✏️</button>
+                  </div>
+                </div>
+
+                <h3 class="h5 mb-1 truncate">{p.property_name}</h3>
+                <div class="text-xs text-muted mb-2 truncate">
+                  {p.role === 'landlord' ? 'Tenant: ' : 'Landlord: '}
+                  <strong>{p.party_name || 'Not set'}</strong>
+                  {p.due_day ? ` • Due ${p.due_day}th` : ''}
+                  {!p.active ? ' • (Inactive)' : ''}
+                </div>
+
+                {row.agreementDaysLeft !== null && row.agreementDaysLeft <= 30 && (
+                  <div class="alert alert-warning text-xs p-2 mb-2" style="background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.25); color:var(--accent-warning); border-radius:6px;">
+                    {row.agreementDaysLeft < 0
+                      ? `⚠️ Lease expired ${Math.abs(row.agreementDaysLeft)} days ago (${formatDateDisplay(p.agreement_end)})`
+                      : `⏳ Lease ends in ${row.agreementDaysLeft} days (${formatDateDisplay(p.agreement_end)})`}
+                  </div>
+                )}
+
+                <div class="grid gap-2 mb-3 text-xs" style="grid-template-columns: repeat(3, 1fr);">
+                  <div class="metric-box">
+                    <span class="text-muted block">Base Rent</span>
+                    <strong>₹{row.baseRent.toFixed(0)}</strong>
+                  </div>
+                  <div class="metric-box">
+                    <span class="text-muted block">Util / Adj</span>
+                    <strong style={`color: ${netAdjustment > 0 ? 'var(--accent-warning)' : netAdjustment < 0 ? 'var(--accent-success)' : 'var(--text-primary)'};`}>
+                      {netAdjustment >= 0 ? `+₹${netAdjustment.toFixed(0)}` : `-₹${Math.abs(netAdjustment).toFixed(0)}`}
+                    </strong>
+                  </div>
+                  <div class="metric-box">
+                    <span class="text-muted block">Paid</span>
+                    <strong style="color: var(--accent-success);">₹{row.totalPaid.toFixed(0)}</strong>
+                  </div>
+                </div>
+
+                <div class="flex-between text-xs text-muted mb-3">
+                  <span>Deposit: <strong>₹{Number(p.security_deposit || 0).toFixed(0)}</strong></span>
+                  <span>Checklist: <strong>{row.checklistCount}/6</strong></span>
+                </div>
+
+                <div class="flex gap-2 mt-auto flex-wrap">
+                  <button type="button" class="btn btn-secondary btn-sm flex-1 quick-charge-btn" data-prop-id={p.id}>⚡ Charge</button>
+                  <button
+                    type="button"
+                    class="btn btn-primary btn-sm flex-1 quick-pay-btn"
+                    data-prop-id={p.id}
+                    data-due={Math.max(0, row.balanceDue).toFixed(0)}
+                  >💵 Pay</button>
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-sm share-invoice-btn"
+                    data-prop-id={p.id}
+                    data-rent={row.baseRent.toFixed(0)}
+                    data-add={row.additions.toFixed(0)}
+                    data-ded={row.deductions.toFixed(0)}
+                    data-payable={row.netPayable.toFixed(0)}
+                    data-paid={row.totalPaid.toFixed(0)}
+                    data-due={row.balanceDue.toFixed(0)}
+                    title="Copy or WhatsApp Monthly Rent Invoice"
+                  >💬</button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <!-- Monthly Charges & Rent Receipts -->
+      {properties.length > 0 && (
+        <div class="grid gap-4" style="grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));">
+          <!-- Utilities, Repairs & Deductions -->
+          <div class="glass-card p-4">
+            <h3 class="h5 mb-3">⚡ Utilities, Repairs &amp; Deductions ({charges.length})</h3>
+            {charges.length === 0 ? (
+              <p class="text-xs text-muted py-2">No utility bills or deductions logged for {monthName} {year}.</p>
+            ) : (
+              <div class="space-y-2 max-h-80 overflow-y-auto">
+                {charges.map(c => (
+                  <div class="flex-between p-2 rounded border border-white/5 text-xs" style="background:rgba(255,255,255,0.02);">
+                    <div class="min-w-0">
+                      <div class="fw-bold truncate">
+                        <span style={`color: ${c.charge_type === 'deduction' ? 'var(--accent-success)' : 'var(--accent-warning)'};`}>
+                          {c.charge_type === 'deduction' ? '-' : '+'}₹{Number(c.amount).toFixed(0)}
+                        </span>
+                        {' '}&mdash; {c.title}
+                      </div>
+                      <div class="text-muted">
+                        {c.property_name} &bull; {c.charge_type.toUpperCase()} &bull; {formatDateDisplay(c.charge_date)}
+                      </div>
+                    </div>
+                    <button type="button" class="btn-icon btn-icon-sm del-charge-btn" data-id={c.id} title="Delete charge">🗑️</button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <!-- Rent Receipts -->
+          <div class="glass-card p-4">
+            <h3 class="h5 mb-3">🧾 Rent Receipts ({payments.length})</h3>
+            {payments.length === 0 ? (
+              <p class="text-xs text-muted py-2">No rent payments recorded for {monthName} {year}.</p>
+            ) : (
+              <div class="space-y-2 max-h-80 overflow-y-auto">
+                {payments.map(p => (
+                  <div class="flex-between p-2 rounded border border-white/5 text-xs" style="background:rgba(255,255,255,0.02);">
+                    <div class="min-w-0">
+                      <div class="fw-bold truncate">
+                        <span style="color: var(--accent-success);">₹{Number(p.amount).toFixed(0)}</span> &mdash; {p.property_name}
+                      </div>
+                      <div class="text-muted">
+                        {formatDateDisplay(p.payment_date)} &bull; {p.payment_mode}
+                        {p.receipt_no ? ` • #${p.receipt_no}` : ''}
+                        {p.note ? ` • ${p.note}` : ''}
+                      </div>
+                    </div>
+                    <div class="flex gap-1">
+                      <button
+                        type="button"
+                        class="btn-icon btn-icon-sm copy-receipt-btn"
+                        data-prop={p.property_name}
+                        data-party={p.party_name || ''}
+                        data-amount={p.amount}
+                        data-date={p.payment_date}
+                        data-mode={p.payment_mode}
+                        data-receipt={p.receipt_no || ''}
+                        title="Copy rent receipt"
+                      >📋</button>
+                      <button type="button" class="btn-icon btn-icon-sm del-payment-btn" data-id={p.id} title="Delete receipt">🗑️</button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      <!-- Modal 1: Add / Edit Property -->
+      <div class="modal-overlay" id="propModal" style="display:none;">
+        <div class="modal-content">
+          <div class="modal-header">
+            <h5 class="modal-title" id="propModalTitle">Add Property / Unit</h5>
+            <button type="button" class="modal-close" onclick="document.getElementById('propModal').style.display='none'">&times;</button>
+          </div>
+          <div class="modal-body">
+            <form id="propForm" class="space-y-3">
+              <input type="hidden" name="action" value="save_property">
+              <input type="hidden" name="id" id="prId" value="0">
+
+              <div class="row">
+                <div class="col-6">
+                  <label class="form-label" for="prRole">My Role</label>
+                  <select id="prRole" name="role" class="form-select">
+                    <option value="landlord">Landlord (Collecting Rent)</option>
+                    <option value="tenant">Tenant (Paying Rent)</option>
+                  </select>
+                </div>
+                <div class="col-6">
+                  <label class="form-label" for="prName">Property / Unit Name *</label>
+                  <input type="text" id="prName" name="property_name" class="form-control" placeholder="e.g. Flat 2B / Shop 4" required>
+                </div>
+              </div>
+
+              <div class="row">
+                <div class="col-6">
+                  <label class="form-label" for="prParty">Tenant / Landlord Name</label>
+                  <input type="text" id="prParty" name="party_name" class="form-control" placeholder="Full name">
+                </div>
+                <div class="col-6">
+                  <label class="form-label" for="prPhone">WhatsApp / Phone</label>
+                  <input type="tel" id="prPhone" name="phone" class="form-control" placeholder="10-digit mobile">
+                </div>
+              </div>
+
+              <div class="row">
+                <div class="col-4">
+                  <label class="form-label" for="prRent">Monthly Rent (₹) *</label>
+                  <input type="number" step="0.01" min="0" id="prRent" name="monthly_rent" class="form-control" placeholder="12000" required>
+                </div>
+                <div class="col-4">
+                  <label class="form-label" for="prDeposit">Deposit (₹)</label>
+                  <input type="number" step="0.01" min="0" id="prDeposit" name="security_deposit" class="form-control" value="0">
+                </div>
+                <div class="col-4">
+                  <label class="form-label" for="prDueDay">Due Day</label>
+                  <input type="number" min="1" max="28" id="prDueDay" name="due_day" class="form-control" value="5">
+                </div>
+              </div>
+
+              <div class="row">
+                <div class="col-4">
+                  <label class="form-label" for="prStart">Lease Start</label>
+                  <input type="date" id="prStart" name="agreement_start" class="form-control" value={monthStart}>
+                </div>
+                <div class="col-4">
+                  <label class="form-label" for="prEnd">Lease End</label>
+                  <input type="date" id="prEnd" name="agreement_end" class="form-control">
+                </div>
+                <div class="col-4">
+                  <label class="form-label" for="prNotice">Notice (Days)</label>
+                  <input type="number" min="0" id="prNotice" name="notice_days" class="form-control" value="30">
+                </div>
+              </div>
+
+              <div>
+                <label class="form-label" for="prNotes">Notes</label>
+                <input type="text" id="prNotes" name="notes" class="form-control" placeholder="Meter no, parking, escalation terms...">
+              </div>
+
+              <label class="toggle pt-1">
+                <input type="checkbox" id="prActive" name="active" checked>
+                <span class="toggle-track"></span>
+                <span class="text-sm fw-bold">Active Lease</span>
+              </label>
+
+              <div class="flex gap-2 pt-2">
+                <button type="submit" class="btn btn-primary flex-1">Save Property</button>
+                <button type="button" class="btn btn-danger btn-sm" id="delPropBtn" style="display:none;">🗑️</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </div>
+
+      <!-- Modal 2: Add Utility / Repair / Deduction -->
+      <div class="modal-overlay" id="chargeModal" style="display:none;">
+        <div class="modal-content modal-sm">
+          <div class="modal-header">
+            <h5 class="modal-title">⚡ Log Utility / Repair</h5>
+            <button type="button" class="modal-close" onclick="document.getElementById('chargeModal').style.display='none'">&times;</button>
+          </div>
+          <div class="modal-body">
+            <form id="chargeForm" class="space-y-3">
+              <input type="hidden" name="action" value="add_charge">
+              <input type="hidden" name="rent_month" value={rentMonth}>
+
+              <div>
+                <label class="form-label" for="chProp">Property / Unit *</label>
+                <select id="chProp" name="property_id" class="form-select" required>
+                  {properties.map(p => (
+                    <option value={p.id}>{p.property_name}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label class="form-label" for="chType">Charge Type</label>
+                <select id="chType" name="charge_type" class="form-select">
+                  <option value="utility">+ Utility Bill (Electricity / Water)</option>
+                  <option value="maintenance">+ Society / Maintenance</option>
+                  <option value="repair">+ Repair Charge (Added)</option>
+                  <option value="deduction">- Repair / Discount (Deducted from Rent)</option>
+                </select>
+              </div>
+
+              <div>
+                <label class="form-label" for="chTitle">Description *</label>
+                <input type="text" id="chTitle" name="title" class="form-control" placeholder="e.g. Electricity 140 units" required>
+              </div>
+
+              <div class="row">
+                <div class="col-6">
+                  <label class="form-label" for="chAmount">Amount (₹) *</label>
+                  <input type="number" step="0.01" min="1" id="chAmount" name="amount" class="form-control" placeholder="850" required>
+                </div>
+                <div class="col-6">
+                  <label class="form-label" for="chDate">Date *</label>
+                  <input type="date" id="chDate" name="charge_date" class="form-control" value={todayLocal} required>
+                </div>
+              </div>
+
+              <button type="submit" class="btn btn-primary w-100">Save Entry</button>
+            </form>
+          </div>
+        </div>
+      </div>
+
+      <!-- Modal 3: Record Rent Payment -->
+      <div class="modal-overlay" id="paymentModal" style="display:none;">
+        <div class="modal-content modal-sm">
+          <div class="modal-header">
+            <h5 class="modal-title">💵 Record Rent Receipt</h5>
+            <button type="button" class="modal-close" onclick="document.getElementById('paymentModal').style.display='none'">&times;</button>
+          </div>
+          <div class="modal-body">
+            <form id="paymentForm" class="space-y-3">
+              <input type="hidden" name="action" value="add_payment">
+              <input type="hidden" name="rent_month" value={rentMonth}>
+
+              <div>
+                <label class="form-label" for="payProp">Property / Unit *</label>
+                <select id="payProp" name="property_id" class="form-select" required>
+                  {properties.map(p => (
+                    <option value={p.id}>{p.property_name}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div class="row">
+                <div class="col-6">
+                  <label class="form-label" for="payAmount">Amount (₹) *</label>
+                  <input type="number" step="0.01" min="1" id="payAmount" name="amount" class="form-control" placeholder="12000" required>
+                </div>
+                <div class="col-6">
+                  <label class="form-label" for="payMode">Mode</label>
+                  <select id="payMode" name="payment_mode" class="form-select">
+                    <option value="UPI">UPI</option>
+                    <option value="Bank">Bank Transfer</option>
+                    <option value="Cash">Cash</option>
+                    <option value="Cheque">Cheque</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="row">
+                <div class="col-6">
+                  <label class="form-label" for="payDate">Payment Date *</label>
+                  <input type="date" id="payDate" name="payment_date" class="form-control" value={todayLocal} required>
+                </div>
+                <div class="col-6">
+                  <label class="form-label" for="payReceipt">Receipt #</label>
+                  <input type="text" id="payReceipt" name="receipt_no" class="form-control" placeholder="Optional">
+                </div>
+              </div>
+
+              <div>
+                <label class="form-label" for="payNote">Note</label>
+                <input type="text" id="payNote" name="note" class="form-control" placeholder="e.g. UPI Ref / Dec rent">
+              </div>
+
+              <button type="submit" class="btn btn-success w-100">Save Receipt</button>
+            </form>
+          </div>
+        </div>
+      </div>
+
+      <!-- Modal 4: Lease Agreement Checklist -->
+      <div class="modal-overlay" id="checklistModal" style="display:none;">
+        <div class="modal-content modal-sm">
+          <div class="modal-header">
+            <h5 class="modal-title" id="checklistModalTitle">📋 Lease Agreement Checklist</h5>
+            <button type="button" class="modal-close" onclick="document.getElementById('checklistModal').style.display='none'">&times;</button>
+          </div>
+          <div class="modal-body">
+            <form id="checklistForm" class="space-y-3">
+              <input type="hidden" id="clPropId" value="0">
+              <div class="text-xs text-muted mb-2" id="clAgreementMeta"></div>
+
+              <label class="cl-item"><input type="checkbox" name="agreement_signed"> <span>Signed Rent / Lease Agreement</span></label>
+              <label class="cl-item"><input type="checkbox" name="kyc_verified"> <span>Aadhaar / ID KYC Proof Collected</span></label>
+              <label class="cl-item"><input type="checkbox" name="police_verified"> <span>Tenant Police Verification Done</span></label>
+              <label class="cl-item"><input type="checkbox" name="deposit_receipt"> <span>Security Deposit Receipt Issued</span></label>
+              <label class="cl-item"><input type="checkbox" name="meter_reading"> <span>Initial Electricity / Water Meter Noted</span></label>
+              <label class="cl-item"><input type="checkbox" name="keys_handed"> <span>Keys &amp; Inventory Handed Over</span></label>
+
+              <div class="flex gap-2 pt-2">
+                <button type="button" class="btn btn-secondary btn-sm" id="copyChecklistBtn">Copy</button>
+                <button type="submit" class="btn btn-primary btn-sm flex-1">Save Checklist</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </div>
+
+      <script
+        type="application/json"
+        id="rentDataJson"
+        set:html={JSON.stringify({ properties, monthName, year }).replace(/</g, '\\u003c')}
+      ></script>
+    </main>
+  ) : (
+    <!-- Public SEO Landing Page -->
+    <main class="container animate-fade-in pb-12">
+      <div class="dashboard-hero py-12 mb-8 text-center glass-card p-8">
+        <span class="badge mb-2">🏠 Property &amp; Rental Ledger</span>
+        <h1 class="h1 mb-2" style="font-weight: 800; letter-spacing: -0.02em;">Online Rent Ledger &amp; Tenant/Landlord Tracker</h1>
+        <p class="text-muted text-sm max-w-sm mx-auto mb-6">
+          Maintain monthly rent logs, security deposits, utility &amp; repair deductions, lease agreement checklists, and WhatsApp rent receipts.
+        </p>
+        <div class="flex gap-3 justify-center">
+          <a href="/login" class="btn btn-primary">Sign In to Dashboard</a>
+          <a href="/register" class="btn">Create Free Account</a>
+        </div>
+      </div>
+
+      <section class="glass-card p-6 mb-8">
+        <h2 class="h4 mb-4 text-accent" style="font-weight: 800;">Key Features of the Rent Ledger</h2>
+        <div class="row gap-4" style="grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); display: grid;">
+          <div class="highlight-box">
+            <h3 class="h6 fw-bold mb-2">🏠 Tenant &amp; Landlord Modes</h3>
+            <p class="text-xs text-muted leading-relaxed" style="margin: 0;">
+              Track rent you collect from tenants or rent you pay as a tenant, along with security deposits and due dates.
+            </p>
+          </div>
+          <div class="highlight-box">
+            <h3 class="h6 fw-bold mb-2">⚡ Utilities &amp; Repair Deductions</h3>
+            <p class="text-xs text-muted leading-relaxed" style="margin: 0;">
+              Add electricity/water/maintenance bills or subtract repair deductions cleanly from each month's payable rent.
+            </p>
+          </div>
+          <div class="highlight-box">
+            <h3 class="h6 fw-bold mb-2">📋 Lease Checklist &amp; Expiry Alerts</h3>
+            <p class="text-xs text-muted leading-relaxed" style="margin: 0;">
+              Track lease start/end dates, notice period, KYC, police verification, and initial meter readings.
+            </p>
+          </div>
+          <div class="highlight-box">
+            <h3 class="h6 fw-bold mb-2">💬 WhatsApp Invoices &amp; Receipts</h3>
+            <p class="text-xs text-muted leading-relaxed" style="margin: 0;">
+              Share itemized monthly rent summaries and copy payment receipts in one tap.
+            </p>
+          </div>
+        </div>
+      </section>
+    </main>
+  )}
+</Layout>
+
+<script>
+  const isLoggedIn = document.documentElement.getAttribute('data-logged-in') === 'true';
+
+  if (isLoggedIn) {
+    let rentMeta: { properties: any[]; monthName: string; year: number } = {
+      properties: [],
+      monthName: '',
+      year: new Date().getFullYear(),
+    };
+    const jsonEl = document.getElementById('rentDataJson');
+    if (jsonEl?.textContent) {
+      try {
+        rentMeta = JSON.parse(jsonEl.textContent);
+      } catch {}
+    }
+
+    const propsMap = new Map<string, any>();
+    (rentMeta.properties || []).forEach(p => propsMap.set(String(p.id), p));
+
+    function showModal(id: string) {
+      const el = document.getElementById(id);
+      if (el) el.style.display = 'flex';
+    }
+
+    document.querySelectorAll('.modal-overlay').forEach(ov => {
+      ov.addEventListener('click', (e) => {
+        if (e.target === ov) (ov as HTMLElement).style.display = 'none';
+      });
+    });
+
+    async function postRent(payload: Record<string, any>, btn: HTMLButtonElement | null, loadingText: string) {
+      const restore = (window as any).__setBtnLoading?.(btn, loadingText);
+      try {
+        const res = await fetch('/api/rent', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success !== false) {
+          (window as any).__startNavProgress?.();
+          window.location.reload();
+        } else {
+          restore?.();
+          alert(data.message || 'Operation failed.');
+        }
+      } catch {
+        restore?.();
+        alert('Network error. Please try again.');
+      }
+    }
+
+    // Add / Edit Property
+    const propForm = document.getElementById('propForm') as HTMLFormElement | null;
+    document.getElementById('addPropBtn')?.addEventListener('click', () => {
+      propForm?.reset();
+      document.getElementById('propModalTitle')!.textContent = 'Add Property / Unit';
+      (document.getElementById('prId') as HTMLInputElement).value = '0';
+      (document.getElementById('prActive') as HTMLInputElement).checked = true;
+      document.getElementById('delPropBtn')!.style.display = 'none';
+      showModal('propModal');
+    });
+
+    document.querySelectorAll('.edit-prop-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-id') || '';
+        const p = propsMap.get(id);
+        if (!p || !propForm) return;
+        propForm.reset();
+        document.getElementById('propModalTitle')!.textContent = 'Edit Property / Unit';
+        (document.getElementById('prId') as HTMLInputElement).value = String(p.id);
+        (document.getElementById('prRole') as HTMLSelectElement).value = p.role || 'landlord';
+        (document.getElementById('prName') as HTMLInputElement).value = p.property_name || '';
+        (document.getElementById('prParty') as HTMLInputElement).value = p.party_name || '';
+        (document.getElementById('prPhone') as HTMLInputElement).value = p.phone || '';
+        (document.getElementById('prRent') as HTMLInputElement).value = String(p.monthly_rent ?? 0);
+        (document.getElementById('prDeposit') as HTMLInputElement).value = String(p.security_deposit ?? 0);
+        (document.getElementById('prDueDay') as HTMLInputElement).value = String(p.due_day ?? 5);
+        (document.getElementById('prStart') as HTMLInputElement).value = p.agreement_start || '';
+        (document.getElementById('prEnd') as HTMLInputElement).value = p.agreement_end || '';
+        (document.getElementById('prNotice') as HTMLInputElement).value = String(p.notice_days ?? 30);
+        (document.getElementById('prNotes') as HTMLInputElement).value = p.notes || '';
+        (document.getElementById('prActive') as HTMLInputElement).checked = p.active == 1;
+        document.getElementById('delPropBtn')!.style.display = 'inline-flex';
+        showModal('propModal');
+      });
+    });
+
+    propForm?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const payload: Record<string, any> = Object.fromEntries(new FormData(propForm).entries());
+      payload.active = (document.getElementById('prActive') as HTMLInputElement).checked ? 1 : 0;
+      const btn = propForm.querySelector('button[type="submit"]') as HTMLButtonElement | null;
+      postRent(payload, btn, 'Saving...');
+    });
+
+    document.getElementById('delPropBtn')?.addEventListener('click', () => {
+      if (!confirm('Delete this property and ALL its rent receipts & utility entries?')) return;
+      const id = (document.getElementById('prId') as HTMLInputElement).value;
+      postRent({ action: 'delete_property', id }, document.getElementById('delPropBtn') as HTMLButtonElement, '...');
+    });
+
+    // Charge Modal
+    const chargeForm = document.getElementById('chargeForm') as HTMLFormElement | null;
+    document.getElementById('openChargeModalBtn')?.addEventListener('click', () => showModal('chargeModal'));
+    document.querySelectorAll('.quick-charge-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const pid = btn.getAttribute('data-prop-id') || '';
+        const sel = document.getElementById('chProp') as HTMLSelectElement | null;
+        if (sel && pid) sel.value = pid;
+        showModal('chargeModal');
+      });
+    });
+
+    chargeForm?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const payload = Object.fromEntries(new FormData(chargeForm).entries());
+      const btn = chargeForm.querySelector('button[type="submit"]') as HTMLButtonElement | null;
+      postRent(payload, btn, 'Saving...');
+    });
+
+    document.querySelectorAll('.del-charge-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (!confirm('Delete this utility / deduction entry?')) return;
+        const id = btn.getAttribute('data-id');
+        postRent({ action: 'delete_charge', id }, btn as HTMLButtonElement, '...');
+      });
+    });
+
+    // Payment Modal
+    const paymentForm = document.getElementById('paymentForm') as HTMLFormElement | null;
+    document.getElementById('openPayModalBtn')?.addEventListener('click', () => showModal('paymentModal'));
+    document.querySelectorAll('.quick-pay-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const pid = btn.getAttribute('data-prop-id') || '';
+        const due = parseFloat(btn.getAttribute('data-due') || '0');
+        const sel = document.getElementById('payProp') as HTMLSelectElement | null;
+        const amtInput = document.getElementById('payAmount') as HTMLInputElement | null;
+        if (sel && pid) sel.value = pid;
+        if (amtInput) amtInput.value = due > 0 ? String(due) : '';
+        showModal('paymentModal');
+      });
+    });
+
+    paymentForm?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const payload = Object.fromEntries(new FormData(paymentForm).entries());
+      const btn = paymentForm.querySelector('button[type="submit"]') as HTMLButtonElement | null;
+      postRent(payload, btn, 'Saving...');
+    });
+
+    document.querySelectorAll('.del-payment-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (!confirm('Delete this rent receipt?')) return;
+        const id = btn.getAttribute('data-id');
+        postRent({ action: 'delete_payment', id }, btn as HTMLButtonElement, '...');
+      });
+    });
+
+    // Checklist Modal
+    const checklistForm = document.getElementById('checklistForm') as HTMLFormElement | null;
+    document.querySelectorAll('.checklist-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-id') || '';
+        const p = propsMap.get(id);
+        if (!p || !checklistForm) return;
+        (document.getElementById('clPropId') as HTMLInputElement).value = id;
+        document.getElementById('checklistModalTitle')!.textContent = `📋 ${p.property_name} — Lease Checklist`;
+        document.getElementById('clAgreementMeta')!.textContent =
+          `Start: ${p.agreement_start || '-'} | End: ${p.agreement_end || '-'} | Notice: ${p.notice_days || 30} days`;
+
+        let cl: Record<string, boolean> = {};
+        try { cl = JSON.parse(p.checklist_json || '{}'); } catch {}
+        checklistForm.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+          const input = cb as HTMLInputElement;
+          input.checked = Boolean(cl[input.name]);
+        });
+        showModal('checklistModal');
+      });
+    });
+
+    checklistForm?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const id = (document.getElementById('clPropId') as HTMLInputElement).value;
+      const checklist: Record<string, boolean> = {};
+      checklistForm.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+        const input = cb as HTMLInputElement;
+        checklist[input.name] = input.checked;
+      });
+      const btn = checklistForm.querySelector('button[type="submit"]') as HTMLButtonElement | null;
+      postRent({ action: 'save_checklist', id, checklist }, btn, 'Saving...');
+    });
+
+    document.getElementById('copyChecklistBtn')?.addEventListener('click', async () => {
+      const id = (document.getElementById('clPropId') as HTMLInputElement).value;
+      const p = propsMap.get(id);
+      if (!p || !checklistForm) return;
+      const lines = [
+        `Lease Agreement Checklist - ${p.property_name}`,
+        `Party: ${p.party_name || '-'} (${p.role})`,
+        `Rent: ₹${p.monthly_rent}/mo | Deposit: ₹${p.security_deposit || 0}`,
+        `Term: ${p.agreement_start || '-'} to ${p.agreement_end || '-'} (Notice: ${p.notice_days || 30} days)`,
+        '',
+      ];
+      checklistForm.querySelectorAll('.cl-item').forEach(lbl => {
+        const cb = lbl.querySelector('input') as HTMLInputElement;
+        const txt = lbl.querySelector('span')?.textContent || '';
+        lines.push(`${cb.checked ? '[x]' : '[ ]'} ${txt}`);
+      });
+      await navigator.clipboard.writeText(lines.join('\n'));
+      const btn = document.getElementById('copyChecklistBtn')!;
+      const orig = btn.textContent;
+      btn.textContent = '✅ Copied';
+      setTimeout(() => { btn.textContent = orig; }, 1500);
+    });
+
+    // Copy Receipt
+    document.querySelectorAll('.copy-receipt-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const prop = btn.getAttribute('data-prop') || '';
+        const party = btn.getAttribute('data-party') || '';
+        const amount = btn.getAttribute('data-amount') || '0';
+        const date = btn.getAttribute('data-date') || '';
+        const mode = btn.getAttribute('data-mode') || '';
+        const rec = btn.getAttribute('data-receipt') || '';
+        const msg = `Rent Payment Receipt (${rentMeta.monthName} ${rentMeta.year})\nProperty: ${prop}${party ? `\nParty: ${party}` : ''}\nAmount: ₹${amount}\nMode: ${mode}\nDate: ${date}${rec ? `\nReceipt #: ${rec}` : ''}`;
+        await navigator.clipboard.writeText(msg);
+        const orig = btn.textContent;
+        btn.textContent = '✅';
+        setTimeout(() => { btn.textContent = orig; }, 1500);
+      });
+    });
+
+    // Share / Copy Invoice (WhatsApp if phone exists)
+    document.querySelectorAll('.share-invoice-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const id = btn.getAttribute('data-prop-id') || '';
+        const p = propsMap.get(id);
+        if (!p) return;
+        const rent = btn.getAttribute('data-rent') || '0';
+        const add = parseFloat(btn.getAttribute('data-add') || '0');
+        const ded = parseFloat(btn.getAttribute('data-ded') || '0');
+        const payable = btn.getAttribute('data-payable') || '0';
+        const paid = btn.getAttribute('data-paid') || '0';
+        const due = parseFloat(btn.getAttribute('data-due') || '0');
+
+        const lines = [
+          `Rent Summary — ${p.property_name} (${rentMeta.monthName} ${rentMeta.year})`,
+          `Base Rent: ₹${rent}`,
+        ];
+        if (add > 0) lines.push(`Utilities/Maintenance: +₹${add.toFixed(0)}`);
+        if (ded > 0) lines.push(`Repair/Deductions: -₹${ded.toFixed(0)}`);
+        lines.push(`Net Payable: ₹${payable}`);
+        lines.push(`Paid: ₹${paid}`);
+        lines.push(due > 0 ? `Balance Due: ₹${due.toFixed(0)} (Due by ${p.due_day || 5}th)` : 'Status: Paid / Settled');
+
+        const msg = lines.join('\n');
+        await navigator.clipboard.writeText(msg).catch(() => {});
+        const cleanPhone = (p.phone || '').replace(/\D/g, '');
+        if (cleanPhone.length >= 10) {
+          const waPhone = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
+          window.open(`https://wa.me/${waPhone}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
+        } else {
+          const orig = btn.textContent;
+          btn.textContent = '✅';
+          setTimeout(() => { btn.textContent = orig; }, 1500);
+        }
+      });
+    });
+
+    // Search & Filter
+    const searchInput = document.getElementById('propSearch') as HTMLInputElement | null;
+    const statusFilter = document.getElementById('statusFilter') as HTMLSelectElement | null;
+    function filterProps() {
+      const q = (searchInput?.value || '').trim().toLowerCase();
+      const status = statusFilter?.value || '';
+      document.querySelectorAll('.rent-card').forEach(card => {
+        const el = card as HTMLElement;
+        const hay = el.dataset.search || '';
+        const bucket = el.dataset.bucket || '';
+        const matchQ = q === '' || hay.includes(q);
+        const matchS = status === '' || bucket === status;
+        el.style.display = matchQ && matchS ? 'flex' : 'none';
+      });
+    }
+    searchInput?.addEventListener('input', filterProps);
+    statusFilter?.addEventListener('change', filterProps);
+  }
+</script>
+
+<style>
+  .rent-card {
+    transition: transform 0.2s, box-shadow 0.2s;
+  }
+  .rent-card:hover {
+    transform: translateY(-2px);
+  }
+  .metric-box {
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    padding: 0.45rem 0.6rem;
+    text-align: center;
+  }
+  .status-pill {
+    font-size: 0.68rem;
+    font-weight: 800;
+    padding: 0.2rem 0.55rem;
+    border-radius: 999px;
+    letter-spacing: 0.03em;
+  }
+  .badge-paid {
+    background: rgba(16, 185, 129, 0.16);
+    color: var(--accent-success);
+  }
+  .badge-partial {
+    background: rgba(245, 158, 11, 0.18);
+    color: var(--accent-warning);
+  }
+  .badge-due {
+    background: rgba(244, 63, 94, 0.16);
+    color: var(--accent-danger);
+  }
+  .badge-muted {
+    background: rgba(148, 163, 184, 0.15);
+    color: var(--text-muted);
+  }
+  .cl-item {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.5rem 0.65rem;
+    background: var(--bg-base);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    font-size: 0.85rem;
+    cursor: pointer;
+  }
+  .cl-item input {
+    accent-color: var(--accent-primary);
+    width: 16px;
+    height: 16px;
+  }
+  .max-h-80 { max-height: 20rem; }
+  .overflow-y-auto { overflow-y: auto; }
+</style>

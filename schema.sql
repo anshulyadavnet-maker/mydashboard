@@ -217,3 +217,159 @@ CREATE TABLE IF NOT EXISTS newspaper_payments (
 CREATE INDEX IF NOT EXISTS idx_newspaper_accounts_user ON newspaper_accounts(user_id);
 CREATE INDEX IF NOT EXISTS idx_newspaper_entries_account ON newspaper_entries(account_id);
 CREATE INDEX IF NOT EXISTS idx_newspaper_payments_account ON newspaper_payments(account_id);
+
+-- Rate Limiting Table
+CREATE TABLE IF NOT EXISTS rate_limits (
+  key TEXT PRIMARY KEY,
+  count INTEGER NOT NULL,
+  reset_at INTEGER NOT NULL
+);
+
+-- Tuition Fee Tracker Tables
+CREATE TABLE IF NOT EXISTS tuition_students (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  student_name TEXT NOT NULL,
+  subject TEXT NOT NULL DEFAULT '',
+  class_grade TEXT DEFAULT '',
+  phone TEXT DEFAULT '',
+  billing_model TEXT CHECK(billing_model IN ('monthly', 'per_class', 'hourly')) DEFAULT 'monthly',
+  fee_rate REAL NOT NULL DEFAULT 0,
+  due_day INTEGER DEFAULT 5,
+  start_date TEXT,
+  active INTEGER DEFAULT 1,
+  notes TEXT DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS tuition_sessions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  student_id INTEGER NOT NULL REFERENCES tuition_students(id) ON DELETE CASCADE,
+  session_date TEXT NOT NULL,
+  hours REAL NOT NULL DEFAULT 1,
+  status TEXT CHECK(status IN ('attended', 'missed', 'cancelled')) DEFAULT 'attended',
+  topic TEXT DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS tuition_payments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  student_id INTEGER NOT NULL REFERENCES tuition_students(id) ON DELETE CASCADE,
+  amount REAL NOT NULL,
+  payment_date TEXT NOT NULL,
+  fee_month TEXT NOT NULL,
+  payment_mode TEXT DEFAULT 'UPI',
+  receipt_no TEXT DEFAULT '',
+  note TEXT DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_tuition_students_user ON tuition_students(user_id);
+CREATE INDEX IF NOT EXISTS idx_tuition_sessions_student_date ON tuition_sessions(student_id, session_date);
+CREATE INDEX IF NOT EXISTS idx_tuition_payments_student_month ON tuition_payments(student_id, fee_month);
+
+-- Rent Ledger Tables
+CREATE TABLE IF NOT EXISTS rent_properties (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role TEXT CHECK(role IN ('landlord', 'tenant')) DEFAULT 'landlord',
+  property_name TEXT NOT NULL,
+  party_name TEXT NOT NULL DEFAULT '',
+  phone TEXT DEFAULT '',
+  monthly_rent REAL NOT NULL DEFAULT 0,
+  security_deposit REAL NOT NULL DEFAULT 0,
+  due_day INTEGER DEFAULT 5,
+  agreement_start TEXT,
+  agreement_end TEXT,
+  notice_days INTEGER DEFAULT 30,
+  checklist_json TEXT DEFAULT '{}',
+  active INTEGER DEFAULT 1,
+  notes TEXT DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS rent_charges (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  property_id INTEGER NOT NULL REFERENCES rent_properties(id) ON DELETE CASCADE,
+  rent_month TEXT NOT NULL,
+  charge_type TEXT CHECK(charge_type IN ('utility', 'maintenance', 'repair', 'deduction')) DEFAULT 'utility',
+  title TEXT NOT NULL,
+  amount REAL NOT NULL DEFAULT 0,
+  charge_date TEXT NOT NULL,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS rent_payments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  property_id INTEGER NOT NULL REFERENCES rent_properties(id) ON DELETE CASCADE,
+  rent_month TEXT NOT NULL,
+  amount REAL NOT NULL,
+  payment_date TEXT NOT NULL,
+  payment_mode TEXT DEFAULT 'UPI',
+  receipt_no TEXT DEFAULT '',
+  note TEXT DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_rent_properties_user ON rent_properties(user_id);
+CREATE INDEX IF NOT EXISTS idx_rent_charges_prop_month ON rent_charges(property_id, rent_month);
+CREATE INDEX IF NOT EXISTS idx_rent_payments_prop_month ON rent_payments(property_id, rent_month);
+
+-- Subscription Tracker Tables
+CREATE TABLE IF NOT EXISTS subscriptions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  category TEXT CHECK(category IN ('streaming', 'music', 'fitness', 'saas', 'domain', 'utility', 'other')) DEFAULT 'other',
+  amount REAL NOT NULL DEFAULT 0,
+  billing_cycle TEXT CHECK(billing_cycle IN ('weekly', 'monthly', 'quarterly', 'yearly')) DEFAULT 'monthly',
+  next_renewal TEXT NOT NULL,
+  remind_days INTEGER DEFAULT 3,
+  payment_method TEXT DEFAULT '',
+  auto_renew INTEGER DEFAULT 1,
+  status TEXT CHECK(status IN ('active', 'paused', 'cancelled')) DEFAULT 'active',
+  manage_url TEXT DEFAULT '',
+  notes TEXT DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS subscription_payments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  subscription_id INTEGER NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
+  amount REAL NOT NULL,
+  paid_date TEXT NOT NULL,
+  payment_method TEXT DEFAULT '',
+  note TEXT DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_subscriptions_user ON subscriptions(user_id);
+CREATE INDEX IF NOT EXISTS idx_sub_payments_sub_date ON subscription_payments(subscription_id, paid_date);
+
+-- Habit Tracker Tables
+CREATE TABLE IF NOT EXISTS habits (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  icon TEXT DEFAULT '⚡',
+  color TEXT DEFAULT '#06b6d4',
+  frequency TEXT CHECK(frequency IN ('daily', 'weekly', 'flexible')) DEFAULT 'daily',
+  target_per_week INTEGER DEFAULT 7,
+  reminder_time TEXT DEFAULT '',
+  active INTEGER DEFAULT 1,
+  notes TEXT DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS habit_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  habit_id INTEGER NOT NULL REFERENCES habits(id) ON DELETE CASCADE,
+  log_date TEXT NOT NULL,
+  status TEXT CHECK(status IN ('done', 'skipped')) DEFAULT 'done',
+  note TEXT DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now')),
+  UNIQUE(habit_id, log_date)
+);
+
+CREATE INDEX IF NOT EXISTS idx_habits_user ON habits(user_id);
+CREATE INDEX IF NOT EXISTS idx_habit_logs_habit_date ON habit_logs(habit_id, log_date);

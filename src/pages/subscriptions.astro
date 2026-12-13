@@ -1,0 +1,966 @@
+---
+import Layout from '../components/Layout.astro';
+import {
+  getDB,
+  getSubscriptions,
+  getSubscriptionPayments,
+  recordToolUsageBackground,
+} from '../lib/db';
+import { getLocalDateString } from '../lib/milk';
+
+const user = Astro.locals.user;
+const isLoggedIn = !!user;
+const todayLocal = getLocalDateString();
+
+const CATEGORY_META: Record<string, { label: string; icon: string; color: string }> = {
+  streaming: { label: 'Streaming', icon: '🎬', color: '#e11d48' },
+  music: { label: 'Music', icon: '🎵', color: '#10b981' },
+  fitness: { label: 'Fitness & Gym', icon: '🏋️', color: '#f59e0b' },
+  saas: { label: 'SaaS & AI', icon: '💻', color: '#6366f1' },
+  domain: { label: 'Domains & Cloud', icon: '🌐', color: '#06b6d4' },
+  utility: { label: 'Broadband & Mobile', icon: '📡', color: '#0284c7' },
+  other: { label: 'Other', icon: '💳', color: '#c084fc' },
+};
+
+const CYCLE_LABELS: Record<string, string> = {
+  weekly: 'Weekly',
+  monthly: 'Monthly',
+  quarterly: 'Quarterly',
+  yearly: 'Yearly',
+};
+
+function toMonthlyEquivalent(amount: number, cycle: string): number {
+  if (cycle === 'weekly') return (amount * 52) / 12;
+  if (cycle === 'quarterly') return amount / 3;
+  if (cycle === 'yearly') return amount / 12;
+  return amount;
+}
+
+interface SubRow {
+  sub: any;
+  daysLeft: number;
+  monthlyCost: number;
+  annualCost: number;
+  urgency: 'overdue' | 'soon' | 'remind' | 'upcoming' | 'inactive';
+  badgeText: string;
+}
+
+let subscriptions: any[] = [];
+let payments: any[] = [];
+let subRows: SubRow[] = [];
+let alertRows: SubRow[] = [];
+let categoryBreakdown: Array<{ key: string; label: string; icon: string; color: string; monthly: number; annual: number; pct: number }> = [];
+
+let summary = {
+  activeCount: 0,
+  pausedCount: 0,
+  monthlyTotal: 0,
+  annualTotal: 0,
+  due7Count: 0,
+  due7Amount: 0,
+};
+
+if (isLoggedIn) {
+  const db = getDB(Astro);
+  recordToolUsageBackground(Astro, db, user.userId, 'subscriptions');
+
+  const [subsRes, paysRes] = await Promise.all([
+    getSubscriptions(db, user.userId),
+    getSubscriptionPayments(db, user.userId, 25),
+  ]);
+
+  subscriptions = subsRes as any[];
+  payments = paysRes as any[];
+
+  const todayMs = new Date(todayLocal + 'T00:00:00Z').getTime();
+  const catSums: Record<string, number> = {};
+
+  for (const sub of subscriptions) {
+    const amount = Number(sub.amount) || 0;
+    const cycle = String(sub.billing_cycle || 'monthly');
+    const monthlyCost = sub.status === 'active' ? toMonthlyEquivalent(amount, cycle) : 0;
+    const annualCost = monthlyCost * 12;
+
+    let daysLeft = 0;
+    if (sub.next_renewal) {
+      const targetMs = new Date(sub.next_renewal + 'T00:00:00Z').getTime();
+      if (!isNaN(targetMs)) {
+        daysLeft = Math.ceil((targetMs - todayMs) / (1000 * 60 * 60 * 24));
+      }
+    }
+
+    let urgency: SubRow['urgency'] = 'upcoming';
+    let badgeText = '';
+
+    if (sub.status !== 'active') {
+      urgency = 'inactive';
+      badgeText = sub.status === 'paused' ? 'PAUSED' : 'CANCELLED';
+      if (sub.status === 'paused') summary.pausedCount += 1;
+    } else {
+      summary.activeCount += 1;
+      summary.monthlyTotal += monthlyCost;
+      summary.annualTotal += annualCost;
+
+      const catKey = CATEGORY_META[sub.category] ? sub.category : 'other';
+      catSums[catKey] = (catSums[catKey] || 0) + monthlyCost;
+
+      const remindWin = Math.max(0, Number(sub.remind_days) || 3);
+      if (daysLeft < 0) {
+        urgency = 'overdue';
+        badgeText = `OVERDUE ${Math.abs(daysLeft)}d`;
+      } else if (daysLeft === 0) {
+        urgency = 'overdue';
+        badgeText = 'DUE TODAY';
+      } else if (daysLeft <= 7) {
+        urgency = 'soon';
+        badgeText = `IN ${daysLeft}d`;
+      } else if (daysLeft <= remindWin) {
+        urgency = 'remind';
+        badgeText = `REMIND ${daysLeft}d`;
+      } else {
+        urgency = 'upcoming';
+        badgeText = `IN ${daysLeft}d`;
+      }
+
+      if (daysLeft <= 7) {
+        summary.due7Count += 1;
+        summary.due7Amount += amount;
+      }
+    }
+
+    const row: SubRow = {
+      sub,
+      daysLeft,
+      monthlyCost,
+      annualCost,
+      urgency,
+      badgeText,
+    };
+    subRows.push(row);
+
+    if (sub.status === 'active' && (daysLeft <= 7 || daysLeft <= (Number(sub.remind_days) || 3))) {
+      alertRows.push(row);
+    }
+  }
+
+  alertRows.sort((a, b) => a.daysLeft - b.daysLeft);
+
+  if (summary.monthlyTotal > 0) {
+    categoryBreakdown = Object.entries(catSums)
+      .filter(([, monthly]) => monthly > 0)
+      .map(([key, monthly]) => {
+        const meta = CATEGORY_META[key] || CATEGORY_META.other;
+        return {
+          key,
+          label: meta.label,
+          icon: meta.icon,
+          color: meta.color,
+          monthly,
+          annual: monthly * 12,
+          pct: Math.round((monthly / summary.monthlyTotal) * 100),
+        };
+      })
+      .sort((a, b) => b.monthly - a.monthly);
+  }
+}
+
+function formatDateDisplay(dStr: string | null) {
+  if (!dStr) return '-';
+  return new Date(dStr + 'T00:00:00Z').toLocaleDateString('en-IN', {
+    timeZone: 'UTC',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+const subsSchema = {
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "What subscriptions can I track?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Track OTT platforms (Netflix, Prime, Hotstar), music apps (Spotify, YouTube), gym memberships, domains, hosting, SaaS/AI subscriptions, and broadband plans."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "How do renewal alerts and expense totals work?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Every active subscription automatically rolls into a normalized monthly and annual total, with color-coded alerts for renewals in the next 7 days and downloadable calendar reminders before cards are charged."
+      }
+    }
+  ]
+};
+---
+<Layout
+  title="Subscription Tracker | My Dashboard"
+  description="Track Netflix, Spotify, gym, domain names, and SaaS renewals. View monthly & annual expense graphs, 7-day color-coded renewal alerts, and calendar reminders."
+  keywords="subscription tracker, recurring expense manager, netflix spotify renewal alert, monthly subscription calculator, autopay reminder"
+  schema={subsSchema}
+  accentColor="#c084fc"
+>
+  {isLoggedIn ? (
+    <main class="container animate-fade-in pb-12">
+      <!-- Header -->
+      <div class="flex-between mb-4 flex-wrap gap-3">
+        <div>
+          <h1 class="h2 mb-1">💳 Subscription Tracker</h1>
+          <p class="text-muted text-sm">Track OTT, Spotify, gym, domains & SaaS renewals before your card gets charged.</p>
+        </div>
+        <div class="flex gap-2 flex-wrap">
+          {subscriptions.length > 0 && (
+            <button type="button" class="btn btn-secondary" id="openPayModalBtn">🧾 Log Payment</button>
+          )}
+          <button type="button" class="btn btn-primary" id="addSubBtn">+ Add Subscription</button>
+        </div>
+      </div>
+
+      <!-- Summary Cards -->
+      <div class="grid gap-3 mb-6" style="grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));">
+        <div class="glass-card p-3">
+          <span class="text-xs text-muted block">Active Subscriptions</span>
+          <strong class="h3 mb-0">{summary.activeCount}</strong>
+          {summary.pausedCount > 0 && (
+            <span class="text-xs text-muted block mt-1">{summary.pausedCount} paused</span>
+          )}
+        </div>
+        <div class="glass-card p-3">
+          <span class="text-xs text-muted block">Monthly Burn</span>
+          <strong class="h3 mb-0" style="color: var(--accent-primary);">₹{summary.monthlyTotal.toFixed(0)}</strong>
+          <span class="text-xs text-muted block mt-1">Normalized / month</span>
+        </div>
+        <div class="glass-card p-3">
+          <span class="text-xs text-muted block">Annual Projection</span>
+          <strong class="h3 mb-0">₹{summary.annualTotal.toFixed(0)}</strong>
+          <span class="text-xs text-muted block mt-1">12-month total</span>
+        </div>
+        <div class="glass-card p-3" style={summary.due7Count > 0 ? 'border-color: rgba(245, 158, 11, 0.45);' : ''}>
+          <span class="text-xs text-muted block">Due in Next 7 Days</span>
+          <strong class="h3 mb-0" style={summary.due7Count > 0 ? 'color: var(--accent-warning);' : 'color: var(--accent-success);'}>
+            {summary.due7Count} {summary.due7Count > 0 ? `(₹${summary.due7Amount.toFixed(0)})` : ''}
+          </strong>
+          <span class="text-xs text-muted block mt-1">{summary.due7Count > 0 ? 'Check AutoPay / cancel in time' : 'All clear this week'}</span>
+        </div>
+      </div>
+
+      <!-- Color-Coded 7-Day Renewal Alert Box -->
+      {alertRows.length > 0 && (
+        <div class="glass-card mb-6 p-4 alert-panel">
+          <div class="flex-between mb-3 flex-wrap gap-2">
+            <div>
+              <h2 class="h4 mb-0">🔔 Upcoming Charges & Renewal Alerts</h2>
+              <p class="text-xs text-muted mb-0">Subscriptions due within 7 days or inside your auto-reminder window.</p>
+            </div>
+            <span class="status-pill badge-soon">{alertRows.length} Alert{alertRows.length > 1 ? 's' : ''}</span>
+          </div>
+
+          <div class="flex flex-col gap-2">
+            {alertRows.map(({ sub, daysLeft, urgency, badgeText }) => {
+              const cat = CATEGORY_META[sub.category] || CATEGORY_META.other;
+              return (
+                <div class={`alert-row urgency-${urgency}`}>
+                  <div class="flex items-center gap-2 flex-wrap" style="flex:1; min-width:200px;">
+                    <span class={`status-pill ${urgency === 'overdue' ? 'badge-overdue' : 'badge-soon'}`}>{badgeText}</span>
+                    <strong>{cat.icon} {sub.name}</strong>
+                    <span class="text-xs text-muted">
+                      ₹{Number(sub.amount).toFixed(0)} ({CYCLE_LABELS[sub.billing_cycle] || sub.billing_cycle})
+                      {sub.payment_method ? ` • ${sub.payment_method}` : ''}
+                      {sub.auto_renew ? ' • AutoPay ON' : ' • Manual'}
+                    </span>
+                  </div>
+                  <div class="flex gap-2 items-center flex-wrap">
+                    <span class="text-xs text-muted">{formatDateDisplay(sub.next_renewal)}</span>
+                    <button
+                      type="button"
+                      class="btn btn-xs btn-secondary ics-btn"
+                      data-id={sub.id}
+                      title="Download Calendar Reminder (.ics)"
+                    >📅 .ics</button>
+                    <button
+                      type="button"
+                      class="btn btn-xs btn-success renew-btn"
+                      data-id={sub.id}
+                      data-name={sub.name}
+                    >✓ Renewed</button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      <!-- Monthly & Annual Expense Graph -->
+      {categoryBreakdown.length > 0 && (
+        <div class="glass-card mb-6 p-4">
+          <div class="flex-between mb-3 flex-wrap gap-2">
+            <div>
+              <h2 class="h4 mb-0">📊 Expense Breakdown Graph</h2>
+              <p class="text-xs text-muted mb-0">Share of your ₹{summary.monthlyTotal.toFixed(0)}/mo (₹{summary.annualTotal.toFixed(0)}/yr) active spend by category.</p>
+            </div>
+          </div>
+
+          <div class="flex flex-col gap-3">
+            {categoryBreakdown.map(cat => (
+              <div>
+                <div class="flex-between text-xs mb-1">
+                  <span><strong>{cat.icon} {cat.label}</strong> ({cat.pct}%)</span>
+                  <span class="text-muted">₹{cat.monthly.toFixed(0)}/mo &bull; ₹{cat.annual.toFixed(0)}/yr</span>
+                </div>
+                <div class="bar-track">
+                  <div class="bar-fill" style={`width: ${Math.max(4, cat.pct)}%; background: ${cat.color};`}></div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <!-- Search & Filters -->
+      <div class="glass-card mb-4 p-3">
+        <div class="flex gap-2 flex-wrap">
+          <input type="text" id="subSearch" class="form-control flex-1" style="min-width:200px;" placeholder="Search Netflix, Spotify, HDFC card, domain...">
+          <select id="categoryFilter" class="form-select" style="width:auto;">
+            <option value="">All Categories</option>
+            {Object.entries(CATEGORY_META).map(([key, meta]) => (
+              <option value={key}>{meta.icon} {meta.label}</option>
+            ))}
+          </select>
+          <select id="urgencyFilter" class="form-select" style="width:auto;">
+            <option value="">All Status</option>
+            <option value="due7">Due in 7 Days / Overdue</option>
+            <option value="active">Active Only</option>
+            <option value="paused">Paused</option>
+            <option value="cancelled">Cancelled</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Subscriptions Grid -->
+      {subRows.length === 0 ? (
+        <div class="glass-card p-8 text-center mb-6">
+          <div style="font-size:2.5rem;" class="mb-2">💳</div>
+          <h3 class="h4 mb-1">No subscriptions added yet</h3>
+          <p class="text-muted text-sm mb-4">Add Netflix, Spotify, gym membership, cloud storage, or domain renewals to track monthly burn and get renewal alerts.</p>
+          <button type="button" class="btn btn-primary" id="emptyAddBtn">+ Add First Subscription</button>
+        </div>
+      ) : (
+        <div class="grid gap-4 mb-6" style="grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));">
+          {subRows.map(({ sub, daysLeft, monthlyCost, annualCost, urgency, badgeText }) => {
+            const cat = CATEGORY_META[sub.category] || CATEGORY_META.other;
+            const badgeClass =
+              urgency === 'overdue' ? 'badge-overdue' :
+              urgency === 'soon' || urgency === 'remind' ? 'badge-soon' :
+              urgency === 'upcoming' ? 'badge-active' : 'badge-muted';
+            const safeUrl = typeof sub.manage_url === 'string' && /^https?:\/\//i.test(sub.manage_url)
+              ? sub.manage_url
+              : '';
+
+            return (
+              <article
+                class={`glass-card p-4 sub-card flex flex-col justify-between gap-3 card-${urgency}`}
+                data-search={`${sub.name} ${sub.payment_method} ${cat.label} ${sub.notes}`.toLowerCase()}
+                data-category={sub.category}
+                data-status={sub.status}
+                data-due7={sub.status === 'active' && daysLeft <= 7 ? '1' : '0'}
+              >
+                <div>
+                  <div class="flex-between items-start gap-2 mb-2">
+                    <div>
+                      <div class="flex items-center gap-2 flex-wrap mb-1">
+                        <span class="text-xs font-semibold" style={`color:${cat.color};`}>{cat.icon} {cat.label}</span>
+                        <span class="text-xs text-muted">{sub.auto_renew ? '• AutoPay' : '• Manual'}</span>
+                      </div>
+                      <h3 class="h4 mb-0">{sub.name}</h3>
+                      {sub.payment_method && (
+                        <div class="text-xs text-muted">💳 {sub.payment_method}</div>
+                      )}
+                    </div>
+                    <span class={`status-pill ${badgeClass}`}>{badgeText}</span>
+                  </div>
+
+                  <div class="grid gap-2 mt-3" style="grid-template-columns: repeat(3, 1fr);">
+                    <div class="metric-box">
+                      <span class="text-xs text-muted block">{CYCLE_LABELS[sub.billing_cycle] || 'Plan'}</span>
+                      <strong>₹{Number(sub.amount).toFixed(0)}</strong>
+                    </div>
+                    <div class="metric-box">
+                      <span class="text-xs text-muted block">Monthly</span>
+                      <strong>{sub.status === 'active' ? `₹${monthlyCost.toFixed(0)}` : '₹0'}</strong>
+                    </div>
+                    <div class="metric-box">
+                      <span class="text-xs text-muted block">Yearly</span>
+                      <strong>{sub.status === 'active' ? `₹${annualCost.toFixed(0)}` : '₹0'}</strong>
+                    </div>
+                  </div>
+
+                  <div class="text-xs text-muted mt-3 flex-between flex-wrap gap-1">
+                    <span>📅 Next Renewal: <strong style="color:var(--text-primary);">{formatDateDisplay(sub.next_renewal)}</strong></span>
+                    <span>🔔 Alert: {sub.remind_days ?? 3}d before</span>
+                  </div>
+
+                  {sub.notes && (
+                    <div class="text-xs text-muted mt-2" style="word-break:break-word;">📝 {sub.notes}</div>
+                  )}
+                </div>
+
+                <div class="flex gap-2 flex-wrap pt-2" style="border-top: 1px solid var(--border-color);">
+                  {sub.status === 'active' && (
+                    <button type="button" class="btn btn-sm btn-success flex-1 renew-btn" data-id={sub.id} data-name={sub.name}>
+                      ✓ Renewed
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-secondary toggle-status-btn"
+                    data-id={sub.id}
+                    data-next-status={sub.status === 'active' ? 'paused' : 'active'}
+                  >
+                    {sub.status === 'active' ? '⏸ Pause' : '▶ Resume'}
+                  </button>
+                  <button type="button" class="btn btn-sm btn-secondary ics-btn" data-id={sub.id} title="Download Reminder (.ics)">
+                    📅
+                  </button>
+                  {safeUrl && (
+                    <a href={safeUrl} target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-secondary" title="Open Manage / Cancel Page">
+                      🔗
+                    </a>
+                  )}
+                  <button type="button" class="btn btn-sm btn-secondary edit-sub-btn" data-id={sub.id}>✏️ Edit</button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      <!-- Recent Renewal / Payment Logs -->
+      {payments.length > 0 && (
+        <div class="glass-card p-4">
+          <h2 class="h4 mb-3">🧾 Recent Subscription Charges</h2>
+          <div style="overflow-x:auto;">
+            <table class="table w-full text-sm">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Subscription</th>
+                  <th>Method</th>
+                  <th>Amount</th>
+                  <th>Note</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {payments.map((p: any) => {
+                  const cat = CATEGORY_META[p.category] || CATEGORY_META.other;
+                  return (
+                    <tr>
+                      <td>{formatDateDisplay(p.paid_date)}</td>
+                      <td><strong>{cat.icon} {p.subscription_name}</strong></td>
+                      <td>{p.payment_method || '-'}</td>
+                      <td style="color: var(--accent-primary); font-weight:700;">₹{Number(p.amount).toFixed(0)}</td>
+                      <td class="text-muted">{p.note || '-'}</td>
+                      <td class="text-right">
+                        <button type="button" class="btn btn-xs btn-danger del-pay-btn" data-id={p.id}>✕</button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      <!-- Safe JSON Hydration -->
+      <script id="subsBootstrap" type="application/json" set:html={JSON.stringify({
+        subscriptions,
+        todayLocal,
+      }).replace(/</g, '\\u003c')} />
+    </main>
+  ) : (
+    <!-- Public SEO Landing View -->
+    <main class="container animate-fade-in pb-12">
+      <section class="glass-card p-6 mb-6 text-center">
+        <div style="font-size:3rem;" class="mb-2">💳</div>
+        <h1 class="h1 mb-2">Subscription Tracker</h1>
+        <p class="text-muted mx-auto mb-5" style="max-width:620px;">
+          Track Netflix, Spotify, gym memberships, domain names, cloud tools, and SaaS renewals in one dashboard. Know your exact monthly & annual spend before your card gets charged.
+        </p>
+        <div class="flex justify-center gap-3 flex-wrap">
+          <a href="/register" class="btn btn-primary">Create Free Account</a>
+          <a href="/login" class="btn btn-secondary">Login</a>
+        </div>
+      </section>
+
+      <div class="grid gap-4 mb-6" style="grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));">
+        <div class="glass-card p-4">
+          <h3 class="h4 mb-1">🔔 7-Day Renewal Alerts</h3>
+          <p class="text-sm text-muted mb-0">Color-coded countdown pills highlight overdue, today, and upcoming 7-day charges with AutoPay tags.</p>
+        </div>
+        <div class="glass-card p-4">
+          <h3 class="h4 mb-1">📊 Monthly & Annual Graph</h3>
+          <p class="text-sm text-muted mb-0">Converts weekly, quarterly, and yearly plans into normalized monthly burn and annual category totals.</p>
+        </div>
+        <div class="glass-card p-4">
+          <h3 class="h4 mb-1">📅 Pre-Charge Reminders</h3>
+          <p class="text-sm text-muted mb-0">Download 1-tap `.ics` calendar alerts or mark cycles renewed to keep payment history clean.</p>
+        </div>
+      </div>
+    </main>
+  )}
+
+  <!-- Add / Edit Subscription Modal -->
+  <div id="subModal" class="modal-overlay" style="display:none;">
+    <div class="modal-content" style="max-width: 520px; width: 95%;">
+      <div class="modal-header">
+        <h3 class="modal-title" id="subModalTitle">Add Subscription</h3>
+        <button type="button" class="modal-close" onclick="document.getElementById('subModal').style.display='none'">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="flex gap-1 flex-wrap mb-3" id="quickPresets">
+          <span class="text-xs text-muted mr-1" style="align-self:center;">Quick fill:</span>
+          <button type="button" class="btn btn-xs btn-secondary preset-btn" data-name="Netflix" data-cat="streaming" data-cycle="monthly" data-amt="649">🎬 Netflix</button>
+          <button type="button" class="btn btn-xs btn-secondary preset-btn" data-name="Spotify" data-cat="music" data-cycle="monthly" data-amt="119">🎵 Spotify</button>
+          <button type="button" class="btn btn-xs btn-secondary preset-btn" data-name="YouTube Premium" data-cat="streaming" data-cycle="monthly" data-amt="149">▶ YouTube</button>
+          <button type="button" class="btn btn-xs btn-secondary preset-btn" data-name="Gym Membership" data-cat="fitness" data-cycle="monthly" data-amt="1500">🏋️ Gym</button>
+          <button type="button" class="btn btn-xs btn-secondary preset-btn" data-name="Domain Renewal" data-cat="domain" data-cycle="yearly" data-amt="999">🌐 Domain</button>
+          <button type="button" class="btn btn-xs btn-secondary preset-btn" data-name="Google One / iCloud" data-cat="saas" data-cycle="monthly" data-amt="130">☁️ Cloud</button>
+        </div>
+
+        <form id="subForm" class="flex flex-col gap-3">
+          <input type="hidden" name="action" value="save_subscription">
+          <input type="hidden" name="id" id="subId" value="0">
+
+          <div class="grid gap-3" style="grid-template-columns: 1.3fr 1fr;">
+            <div>
+              <label class="form-label">Service / Plan Name *</label>
+              <input type="text" name="name" id="subName" class="form-control" required placeholder="e.g. Netflix, Cloudflare, Gym">
+            </div>
+            <div>
+              <label class="form-label">Category</label>
+              <select name="category" id="subCat" class="form-select">
+                {Object.entries(CATEGORY_META).map(([key, meta]) => (
+                  <option value={key}>{meta.icon} {meta.label}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div class="grid gap-3" style="grid-template-columns: 1fr 1fr 1fr;">
+            <div>
+              <label class="form-label">Amount (₹) *</label>
+              <input type="number" step="0.01" min="0" name="amount" id="subAmount" class="form-control" required>
+            </div>
+            <div>
+              <label class="form-label">Billing Cycle</label>
+              <select name="billing_cycle" id="subCycle" class="form-select">
+                <option value="monthly">Monthly</option>
+                <option value="yearly">Yearly</option>
+                <option value="quarterly">Quarterly</option>
+                <option value="weekly">Weekly</option>
+              </select>
+            </div>
+            <div>
+              <label class="form-label">Status</label>
+              <select name="status" id="subStatus" class="form-select">
+                <option value="active">Active</option>
+                <option value="paused">Paused</option>
+                <option value="cancelled">Cancelled</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="grid gap-3" style="grid-template-columns: 1fr 1fr;">
+            <div>
+              <label class="form-label">Next Renewal Date *</label>
+              <input type="date" name="next_renewal" id="subNextRenewal" class="form-control" required value={todayLocal}>
+            </div>
+            <div>
+              <label class="form-label">Remind Days Before Charge</label>
+              <input type="number" min="0" max="60" name="remind_days" id="subRemind" class="form-control" value="3">
+            </div>
+          </div>
+
+          <div class="grid gap-3" style="grid-template-columns: 1fr 1fr;">
+            <div>
+              <label class="form-label">Card / UPI AutoPay Method</label>
+              <input type="text" name="payment_method" id="subMethod" class="form-control" placeholder="e.g. HDFC Regalia, PhonePe UPI">
+            </div>
+            <div>
+              <label class="form-label">Manage / Cancel URL</label>
+              <input type="url" name="manage_url" id="subUrl" class="form-control" placeholder="https://...">
+            </div>
+          </div>
+
+          <div>
+            <label class="form-label">Notes</label>
+            <input type="text" name="notes" id="subNotes" class="form-control" placeholder="Plan tier, shared with family, cancel condition...">
+          </div>
+
+          <label class="flex items-center gap-2 text-sm">
+            <input type="checkbox" id="subAutoRenew" checked style="accent-color:var(--accent-primary);">
+            <span>Auto-renew / AutoPay enabled (card gets charged automatically)</span>
+          </label>
+
+          <div class="flex gap-2 mt-2">
+            <button type="button" id="delSubBtn" class="btn btn-danger" style="display:none;">Delete</button>
+            <button type="submit" class="btn btn-primary flex-1">Save Subscription</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Log Payment Modal -->
+  <div id="payModal" class="modal-overlay" style="display:none;">
+    <div class="modal-content" style="max-width: 440px; width: 95%;">
+      <div class="modal-header">
+        <h3 class="modal-title">🧾 Log Subscription Charge</h3>
+        <button type="button" class="modal-close" onclick="document.getElementById('payModal').style.display='none'">&times;</button>
+      </div>
+      <div class="modal-body">
+        <form id="payForm" class="flex flex-col gap-3">
+          <input type="hidden" name="action" value="add_payment">
+          <div>
+            <label class="form-label">Subscription *</label>
+            <select name="subscription_id" id="paySub" class="form-select" required>
+              {subscriptions.map((s: any) => (
+                <option value={s.id} data-amt={s.amount} data-method={s.payment_method}>{s.name} (₹{Number(s.amount).toFixed(0)})</option>
+              ))}
+            </select>
+          </div>
+          <div class="grid gap-3" style="grid-template-columns: 1fr 1fr;">
+            <div>
+              <label class="form-label">Amount Paid (₹) *</label>
+              <input type="number" step="0.01" min="1" name="amount" id="payAmount" class="form-control" required>
+            </div>
+            <div>
+              <label class="form-label">Charge Date</label>
+              <input type="date" name="paid_date" class="form-control" required value={todayLocal}>
+            </div>
+          </div>
+          <div class="grid gap-3" style="grid-template-columns: 1fr 1fr;">
+            <div>
+              <label class="form-label">Method</label>
+              <input type="text" name="payment_method" id="payMethod" class="form-control" placeholder="Card / UPI">
+            </div>
+            <div>
+              <label class="form-label">Note</label>
+              <input type="text" name="note" class="form-control" placeholder="Optional note">
+            </div>
+          </div>
+          <button type="submit" class="btn btn-success mt-2">Save Payment Log</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</Layout>
+
+<script>
+  const bootstrapEl = document.getElementById('subsBootstrap');
+  if (bootstrapEl) {
+    const boot = JSON.parse(bootstrapEl.textContent || '{}');
+    const subsMap = new Map<string, any>();
+    (boot.subscriptions || []).forEach((s: any) => subsMap.set(String(s.id), s));
+
+    function showModal(id: string) {
+      const el = document.getElementById(id);
+      if (el) el.style.display = 'flex';
+    }
+
+    document.querySelectorAll('.modal-overlay').forEach(ov => {
+      ov.addEventListener('click', (e) => {
+        if (e.target === ov) (ov as HTMLElement).style.display = 'none';
+      });
+    });
+
+    async function postSub(payload: Record<string, any>, btn: HTMLButtonElement | null, loadingText: string) {
+      const restore = (window as any).__setBtnLoading?.(btn, loadingText);
+      try {
+        const res = await fetch('/api/subscriptions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success !== false) {
+          (window as any).__startNavProgress?.();
+          window.location.reload();
+        } else {
+          restore?.();
+          alert(data.message || 'Operation failed.');
+        }
+      } catch {
+        restore?.();
+        alert('Network error. Please try again.');
+      }
+    }
+
+    const subForm = document.getElementById('subForm') as HTMLFormElement | null;
+    function openNewSubModal() {
+      subForm?.reset();
+      document.getElementById('subModalTitle')!.textContent = 'Add Subscription';
+      (document.getElementById('subId') as HTMLInputElement).value = '0';
+      (document.getElementById('subNextRenewal') as HTMLInputElement).value = boot.todayLocal || '';
+      (document.getElementById('subRemind') as HTMLInputElement).value = '3';
+      (document.getElementById('subAutoRenew') as HTMLInputElement).checked = true;
+      document.getElementById('quickPresets')!.style.display = 'flex';
+      document.getElementById('delSubBtn')!.style.display = 'none';
+      showModal('subModal');
+    }
+
+    document.getElementById('addSubBtn')?.addEventListener('click', openNewSubModal);
+    document.getElementById('emptyAddBtn')?.addEventListener('click', openNewSubModal);
+
+    // Quick Presets
+    document.querySelectorAll('.preset-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        (document.getElementById('subName') as HTMLInputElement).value = btn.getAttribute('data-name') || '';
+        (document.getElementById('subCat') as HTMLSelectElement).value = btn.getAttribute('data-cat') || 'other';
+        (document.getElementById('subCycle') as HTMLSelectElement).value = btn.getAttribute('data-cycle') || 'monthly';
+        (document.getElementById('subAmount') as HTMLInputElement).value = btn.getAttribute('data-amt') || '';
+      });
+    });
+
+    // Edit Subscription
+    document.querySelectorAll('.edit-sub-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-id') || '';
+        const s = subsMap.get(id);
+        if (!s || !subForm) return;
+        subForm.reset();
+        document.getElementById('subModalTitle')!.textContent = 'Edit Subscription';
+        document.getElementById('quickPresets')!.style.display = 'none';
+        (document.getElementById('subId') as HTMLInputElement).value = String(s.id);
+        (document.getElementById('subName') as HTMLInputElement).value = s.name || '';
+        (document.getElementById('subCat') as HTMLSelectElement).value = s.category || 'other';
+        (document.getElementById('subAmount') as HTMLInputElement).value = String(s.amount ?? 0);
+        (document.getElementById('subCycle') as HTMLSelectElement).value = s.billing_cycle || 'monthly';
+        (document.getElementById('subStatus') as HTMLSelectElement).value = s.status || 'active';
+        (document.getElementById('subNextRenewal') as HTMLInputElement).value = s.next_renewal || '';
+        (document.getElementById('subRemind') as HTMLInputElement).value = String(s.remind_days ?? 3);
+        (document.getElementById('subMethod') as HTMLInputElement).value = s.payment_method || '';
+        (document.getElementById('subUrl') as HTMLInputElement).value = s.manage_url || '';
+        (document.getElementById('subNotes') as HTMLInputElement).value = s.notes || '';
+        (document.getElementById('subAutoRenew') as HTMLInputElement).checked = s.auto_renew == 1;
+        document.getElementById('delSubBtn')!.style.display = 'inline-flex';
+        showModal('subModal');
+      });
+    });
+
+    subForm?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const payload: Record<string, any> = Object.fromEntries(new FormData(subForm).entries());
+      payload.auto_renew = (document.getElementById('subAutoRenew') as HTMLInputElement).checked ? 1 : 0;
+      const btn = subForm.querySelector('button[type="submit"]') as HTMLButtonElement | null;
+      postSub(payload, btn, 'Saving...');
+    });
+
+    document.getElementById('delSubBtn')?.addEventListener('click', () => {
+      if (!confirm('Delete this subscription and its payment history?')) return;
+      const id = (document.getElementById('subId') as HTMLInputElement).value;
+      postSub({ action: 'delete_subscription', id }, document.getElementById('delSubBtn') as HTMLButtonElement, '...');
+    });
+
+    // Mark Renewed (Logs payment + advances next_renewal)
+    document.querySelectorAll('.renew-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-id') || '';
+        const name = btn.getAttribute('data-name') || 'subscription';
+        if (!confirm(`Log renewal payment for ${name} and advance to the next billing date?`)) return;
+        postSub({ action: 'renew_subscription', id }, btn as HTMLButtonElement, '...');
+      });
+    });
+
+    // Pause / Resume
+    document.querySelectorAll('.toggle-status-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-id') || '';
+        const nextStatus = btn.getAttribute('data-next-status') || 'active';
+        postSub({ action: 'set_status', id, status: nextStatus }, btn as HTMLButtonElement, '...');
+      });
+    });
+
+    // Download .ics Calendar Reminder before charge
+    document.querySelectorAll('.ics-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-id') || '';
+        const s = subsMap.get(id);
+        if (!s || !s.next_renewal) return;
+
+        const remindDays = Math.max(0, Number(s.remind_days) || 3);
+        const target = new Date(s.next_renewal + 'T09:00:00Z');
+        target.setUTCDate(target.getUTCDate() - remindDays);
+        const y = target.getUTCFullYear();
+        const m = String(target.getUTCMonth() + 1).padStart(2, '0');
+        const d = String(target.getUTCDate()).padStart(2, '0');
+        const dtStart = `${y}${m}${d}T090000`;
+
+        const cleanName = String(s.name || 'Subscription').replace(/[\r\n,;]/g, ' ');
+        const desc = `Renewal of ₹${Number(s.amount).toFixed(0)} on ${s.next_renewal}${s.payment_method ? ` via ${s.payment_method}` : ''}`.replace(/[\r\n,;]/g, ' ');
+
+        const ics = [
+          'BEGIN:VCALENDAR',
+          'VERSION:2.0',
+          'PRODID:-//MyDashboard//SubscriptionTracker//EN',
+          'BEGIN:VEVENT',
+          `UID:sub-${s.id}-${s.next_renewal}@mydashboard.co.in`,
+          `DTSTART:${dtStart}`,
+          `SUMMARY:Renewal Alert: ${cleanName} (Rs.${Number(s.amount).toFixed(0)})`,
+          `DESCRIPTION:${desc}`,
+          'END:VEVENT',
+          'END:VCALENDAR',
+        ].join('\r\n');
+
+        const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${cleanName.toLowerCase().replace(/\s+/g, '-')}-reminder.ics`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      });
+    });
+
+    // Log Payment Modal
+    const paySub = document.getElementById('paySub') as HTMLSelectElement | null;
+    const payAmount = document.getElementById('payAmount') as HTMLInputElement | null;
+    const payMethod = document.getElementById('payMethod') as HTMLInputElement | null;
+    function syncPayDefaults() {
+      const opt = paySub?.selectedOptions[0];
+      if (!opt) return;
+      if (payAmount) payAmount.value = opt.getAttribute('data-amt') || '';
+      if (payMethod) payMethod.value = opt.getAttribute('data-method') || '';
+    }
+    paySub?.addEventListener('change', syncPayDefaults);
+    document.getElementById('openPayModalBtn')?.addEventListener('click', () => {
+      syncPayDefaults();
+      showModal('payModal');
+    });
+
+    const payForm = document.getElementById('payForm') as HTMLFormElement | null;
+    payForm?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const payload = Object.fromEntries(new FormData(payForm).entries());
+      const btn = payForm.querySelector('button[type="submit"]') as HTMLButtonElement | null;
+      postSub(payload, btn, 'Saving...');
+    });
+
+    document.querySelectorAll('.del-pay-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (!confirm('Delete this payment log?')) return;
+        const id = btn.getAttribute('data-id');
+        postSub({ action: 'delete_payment', id }, btn as HTMLButtonElement, '...');
+      });
+    });
+
+    // Search & Filters
+    const subSearch = document.getElementById('subSearch') as HTMLInputElement | null;
+    const catFilter = document.getElementById('categoryFilter') as HTMLSelectElement | null;
+    const urgFilter = document.getElementById('urgencyFilter') as HTMLSelectElement | null;
+
+    function filterSubs() {
+      const q = (subSearch?.value || '').trim().toLowerCase();
+      const cat = catFilter?.value || '';
+      const urg = urgFilter?.value || '';
+
+      document.querySelectorAll('.sub-card').forEach(card => {
+        const el = card as HTMLElement;
+        const matchQ = !q || (el.dataset.search || '').includes(q);
+        const matchCat = !cat || el.dataset.category === cat;
+        let matchUrg = true;
+        if (urg === 'due7') matchUrg = el.dataset.due7 === '1';
+        else if (urg) matchUrg = el.dataset.status === urg;
+        el.style.display = matchQ && matchCat && matchUrg ? 'flex' : 'none';
+      });
+    }
+
+    subSearch?.addEventListener('input', filterSubs);
+    catFilter?.addEventListener('change', filterSubs);
+    urgFilter?.addEventListener('change', filterSubs);
+  }
+</script>
+
+<style>
+  .sub-card {
+    transition: transform 0.2s, box-shadow 0.2s;
+  }
+  .sub-card:hover {
+    transform: translateY(-2px);
+  }
+  .card-overdue {
+    border-color: rgba(244, 63, 94, 0.45);
+  }
+  .card-soon, .card-remind {
+    border-color: rgba(245, 158, 11, 0.45);
+  }
+  .alert-panel {
+    border-color: rgba(245, 158, 11, 0.45);
+    background: rgba(245, 158, 11, 0.05);
+  }
+  .alert-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    padding: 0.65rem 0.75rem;
+    border-radius: var(--radius-sm);
+    background: var(--bg-base);
+    border: 1px solid var(--border-color);
+  }
+  .urgency-overdue {
+    border-color: rgba(244, 63, 94, 0.45);
+  }
+  .bar-track {
+    width: 100%;
+    height: 9px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.16);
+    overflow: hidden;
+  }
+  .bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    transition: width 0.3s ease;
+  }
+  .metric-box {
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    padding: 0.45rem 0.55rem;
+    text-align: center;
+  }
+  .status-pill {
+    font-size: 0.68rem;
+    font-weight: 800;
+    padding: 0.2rem 0.55rem;
+    border-radius: 999px;
+    letter-spacing: 0.03em;
+    white-space: nowrap;
+  }
+  .badge-overdue {
+    background: rgba(244, 63, 94, 0.18);
+    color: var(--accent-danger);
+  }
+  .badge-soon {
+    background: rgba(245, 158, 11, 0.18);
+    color: var(--accent-warning);
+  }
+  .badge-active {
+    background: rgba(192, 132, 252, 0.18);
+    color: var(--accent-primary);
+  }
+  .badge-muted {
+    background: rgba(148, 163, 184, 0.15);
+    color: var(--text-muted);
+  }
+</style>

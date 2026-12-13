@@ -1,40 +1,71 @@
 import type { APIRoute } from 'astro';
 import { getDB, getUserByEmail, createPasswordReset } from '../../../lib/db';
+import {
+  parseJsonBody,
+  jsonResponse,
+  getClientIp,
+  checkAndIncrementRateLimit,
+  generateResetCode,
+} from '../../../lib/security';
 
 export const POST: APIRoute = async (context) => {
   const { request } = context;
   try {
-    const { email } = await request.json();
+    const body = await parseJsonBody<{ email?: string }>(request);
+    if (!body) {
+      return jsonResponse({ success: false, message: 'Invalid request payload.' }, 400);
+    }
+
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
     if (!email) {
-      return new Response(JSON.stringify({ success: false, message: 'Email is required.' }), { status: 400 });
+      return jsonResponse({ success: false, message: 'Email is required.' }, 400);
     }
 
     const db = getDB(context);
+    const ip = getClientIp(request);
+
+    const ipLimit = await checkAndIncrementRateLimit(db, `forgot:ip:${ip}`, 5, 900);
+    if (!ipLimit.allowed) {
+      return jsonResponse(
+        { success: false, message: 'Too many requests. Please try again later.' },
+        429,
+        { 'Retry-After': String(ipLimit.retryAfter) }
+      );
+    }
+
+    const emailLimit = await checkAndIncrementRateLimit(db, `forgot:email:${email}`, 3, 900);
+    if (!emailLimit.allowed) {
+      return jsonResponse(
+        { success: false, message: 'Too many reset requests for this email. Please wait 15 minutes.' },
+        429,
+        { 'Retry-After': String(emailLimit.retryAfter) }
+      );
+    }
+
     const user = await getUserByEmail(db, email);
 
+    // Prevent account enumeration: respond identically when account does not exist in production
     if (!user) {
-      return new Response(JSON.stringify({ 
-        success: false, 
-        message: 'No account found with this email address.' 
-      }), { 
-        status: 404,
-        headers: { 'Content-Type': 'application/json' }
+      return jsonResponse({
+        success: true,
+        message: 'If an account exists with this email, a password reset code has been sent.',
+        emailSent: true,
       });
     }
 
-    // Generate a 6-digit numeric reset token
-    const token = Math.floor(100000 + Math.random() * 900000).toString();
-    const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString(); // 15 minutes expiry
+    const token = generateResetCode();
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
 
-    await createPasswordReset(db, email, token, expiresAt);
+    await createPasswordReset(db, user.email as string, token, expiresAt);
 
-    // Retrieve Resend API key from global/process variables
-    const apiKey = 
+    const apiKey =
+      (context as any)?.locals?.runtime?.env?.RESEND_API_KEY ||
+      (context as any)?.runtime?.env?.RESEND_API_KEY ||
       (globalThis as any).RESEND_API_KEY ||
-      (typeof process !== 'undefined' && process.env?.RESEND_API_KEY);
+      (typeof process !== 'undefined' ? process.env?.RESEND_API_KEY : undefined);
 
     let emailSent = false;
-    let emailError = null;
+    let emailError: string | null = null;
 
     if (apiKey) {
       try {
@@ -42,11 +73,11 @@ export const POST: APIRoute = async (context) => {
           method: 'POST',
           headers: {
             'Authorization': `Bearer ${apiKey}`,
-            'Content-Type': 'application/json'
+            'Content-Type': 'application/json',
           },
           body: JSON.stringify({
             from: 'MYDASHBOARD <noreply@mydashboard.co.in>',
-            to: [email],
+            to: [user.email as string],
             subject: 'Reset Your Password - MYDASHBOARD.CO.IN',
             html: `
               <div style="font-family: sans-serif; max-width: 500px; margin: 0 auto; padding: 20px; border: 1px solid #e5e7eb; border-radius: 8px; background-color: #ffffff;">
@@ -62,55 +93,51 @@ export const POST: APIRoute = async (context) => {
                 <p style="color: #9ca3af; font-size: 0.75rem; text-align: center; margin: 0;">MYDASHBOARD.CO.IN &mdash; Manage everything, one dashboard.</p>
               </div>
             `,
-            text: `Password Reset Verification Code: ${token}\n\nThis verification code is valid for 15 minutes. If you did not make this request, you can safely ignore this email.\n\nMYDASHBOARD.CO.IN`
-          })
+            text: `Password Reset Verification Code: ${token}\n\nThis verification code is valid for 15 minutes. If you did not make this request, you can safely ignore this email.\n\nMYDASHBOARD.CO.IN`,
+          }),
         });
 
         if (res.ok) {
           emailSent = true;
-          console.log(`[AUTH] Resend API successfully sent email to ${email}.`);
         } else {
-          const errBody = await res.json().catch(() => ({}));
-          emailError = errBody.message || `HTTP ${res.status}`;
-          console.error(`[AUTH] Resend API failed: ${JSON.stringify(errBody)}`);
+          const errBody = await res.json().catch(() => ({} as any));
+          emailError = (errBody as any)?.message || `HTTP ${res.status}`;
+          console.error('[AUTH] Resend API failed:', res.status);
         }
       } catch (err: any) {
-        emailError = err.message;
-        console.error(`[AUTH] Error calling Resend API: ${err.message}`);
+        emailError = err?.message || 'Email request error';
+        console.error('[AUTH] Error calling Resend API');
       }
     } else {
-      console.warn(`[AUTH] RESEND_API_KEY environment variable is not defined.`);
+      console.warn('[AUTH] RESEND_API_KEY environment variable is not defined.');
     }
-
-    // Log the token in the server console for debugging/local testing
-    console.log(`[AUTH] Password reset requested for ${email}. Dev token: ${token}`);
 
     const isDev = import.meta.env.DEV;
-
-    // In production, if email sending fails, we must return success: false so the user knows it failed.
-    if (!emailSent && !isDev) {
-      return new Response(JSON.stringify({ 
-        success: false, 
-        message: 'Failed to send password reset email. Please contact support or check if the email service is configured.' 
-      }), { 
-        status: 500,
-        headers: { 'Content-Type': 'application/json' }
-      });
+    if (isDev) {
+      console.log(`[AUTH DEV] Password reset token for ${email}: ${token}`);
     }
 
-    return new Response(JSON.stringify({ 
-      success: true, 
-      message: emailSent 
-        ? 'A password reset code has been sent to your email.' 
+    if (!emailSent && !isDev) {
+      return jsonResponse(
+        {
+          success: false,
+          message: 'Failed to send password reset email. Please try again later.',
+        },
+        500
+      );
+    }
+
+    return jsonResponse({
+      success: true,
+      message: emailSent
+        ? 'If an account exists with this email, a password reset code has been sent.'
         : 'Reset code generated (Local Dev Mode).',
-      devCode: isDev && !emailSent ? token : undefined, // Only return devCode in local dev when email fails
+      devCode: isDev && !emailSent ? token : undefined,
       emailSent,
-      emailError: isDev ? emailError : undefined // Only return detailed error stack in dev mode
-    }), { 
-      status: 200,
-      headers: { 'Content-Type': 'application/json' }
+      emailError: isDev ? emailError : undefined,
     });
-  } catch (err: any) {
-    return new Response(JSON.stringify({ success: false, message: 'Server error: ' + err.message }), { status: 500 });
+  } catch (err) {
+    console.error('Forgot password error:', err);
+    return jsonResponse({ success: false, message: 'Unable to process request right now.' }, 500);
   }
 };

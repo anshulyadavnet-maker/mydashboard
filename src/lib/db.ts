@@ -34,7 +34,7 @@ export function getDB(context: any): D1Database {
 }
 
 export async function getUserByEmail(db: D1Database, email: string) {
-  return await db.prepare('SELECT * FROM users WHERE email = ?').bind(email).first();
+  return await db.prepare('SELECT * FROM users WHERE LOWER(email) = LOWER(?)').bind(email).first();
 }
 
 export async function createUser(db: D1Database, email: string, passwordHash: string, name?: string) {
@@ -45,7 +45,7 @@ export async function createUser(db: D1Database, email: string, passwordHash: st
 }
 
 export async function createPasswordReset(db: D1Database, email: string, token: string, expiresAt: string) {
-  await db.prepare('DELETE FROM password_resets WHERE email = ?').bind(email).run();
+  await db.prepare('DELETE FROM password_resets WHERE LOWER(email) = LOWER(?)').bind(email).run();
   const result = await db.prepare(
     'INSERT INTO password_resets (email, token, expires_at) VALUES (?, ?, ?)'
   ).bind(email, token, expiresAt).run();
@@ -54,17 +54,17 @@ export async function createPasswordReset(db: D1Database, email: string, token: 
 
 export async function getPasswordReset(db: D1Database, email: string, token: string) {
   return await db.prepare(
-    'SELECT * FROM password_resets WHERE email = ? AND token = ?'
+    'SELECT * FROM password_resets WHERE LOWER(email) = LOWER(?) AND token = ?'
   ).bind(email, token).first();
 }
 
 export async function deletePasswordReset(db: D1Database, email: string) {
-  await db.prepare('DELETE FROM password_resets WHERE email = ?').bind(email).run();
+  await db.prepare('DELETE FROM password_resets WHERE LOWER(email) = LOWER(?)').bind(email).run();
 }
 
 export async function updateUserPassword(db: D1Database, email: string, passwordHash: string) {
   const result = await db.prepare(
-    'UPDATE users SET password_hash = ? WHERE email = ?'
+    'UPDATE users SET password_hash = ? WHERE LOWER(email) = LOWER(?)'
   ).bind(passwordHash, email).run();
   return result.meta?.changes || 0;
 }
@@ -90,19 +90,13 @@ export async function createSupplier(db: D1Database, userId: number, name: strin
 }
 
 export async function deleteSupplier(db: D1Database, supplierId: number, userId: number) {
-  await db.prepare(
-    'DELETE FROM milk_payments WHERE account_id IN (SELECT id FROM milk_accounts WHERE milksupplier_id = ? AND user_id = ?)'
-  ).bind(supplierId, userId).run();
-  await db.prepare(
-    'DELETE FROM milk_entries WHERE account_id IN (SELECT id FROM milk_accounts WHERE milksupplier_id = ? AND user_id = ?)'
-  ).bind(supplierId, userId).run();
-  await db.prepare(
-    'DELETE FROM milk_accounts WHERE milksupplier_id = ? AND user_id = ?'
-  ).bind(supplierId, userId).run();
-  const result = await db.prepare(
-    'DELETE FROM milk_suppliers WHERE id = ? AND user_id = ?'
-  ).bind(supplierId, userId).run();
-  return result.meta?.changes || 0;
+  const results = await db.batch([
+    db.prepare('DELETE FROM milk_payments WHERE account_id IN (SELECT id FROM milk_accounts WHERE milksupplier_id = ? AND user_id = ?)').bind(supplierId, userId),
+    db.prepare('DELETE FROM milk_entries WHERE account_id IN (SELECT id FROM milk_accounts WHERE milksupplier_id = ? AND user_id = ?)').bind(supplierId, userId),
+    db.prepare('DELETE FROM milk_accounts WHERE milksupplier_id = ? AND user_id = ?').bind(supplierId, userId),
+    db.prepare('DELETE FROM milk_suppliers WHERE id = ? AND user_id = ?').bind(supplierId, userId),
+  ]);
+  return results[3]?.meta?.changes || 0;
 }
 
 export async function getCategories(db: D1Database, userId: number) {
@@ -163,10 +157,15 @@ export async function updateAccount(db: D1Database, accountId: number, userId: n
 }
 
 export async function deleteAccount(db: D1Database, accountId: number, userId: number) {
-  await db.prepare('DELETE FROM milk_payments WHERE account_id = ?').bind(accountId).run();
-  await db.prepare('DELETE FROM milk_entries WHERE account_id = ?').bind(accountId).run();
-  const result = await db.prepare('DELETE FROM milk_accounts WHERE id = ? AND user_id = ?').bind(accountId, userId).run();
-  return result.meta?.changes || 0;
+  const account = await getAccountById(db, accountId, userId);
+  if (!account) return 0;
+
+  const results = await db.batch([
+    db.prepare('DELETE FROM milk_payments WHERE account_id = ?').bind(accountId),
+    db.prepare('DELETE FROM milk_entries WHERE account_id = ?').bind(accountId),
+    db.prepare('DELETE FROM milk_accounts WHERE id = ? AND user_id = ?').bind(accountId, userId),
+  ]);
+  return results[2]?.meta?.changes || 0;
 }
 
 export async function checkAccountExists(db: D1Database, userId: number, supplierId: number, categoryId: number, autogenTime: string, year: number, month: number) {
@@ -181,6 +180,29 @@ export async function getEntriesForAccount(db: D1Database, accountId: number, ye
   const result = await db.prepare(
     'SELECT entry_date, quantity, entry_type, note FROM milk_entries WHERE account_id = ? AND entry_date >= ? AND entry_date <= ?'
   ).bind(accountId, startDate, endDate).all();
+  return result.results;
+}
+
+export async function getMilkEntriesForMonth(db: D1Database, userId: number, year: number, month: number) {
+  const startDate = `${year}-${String(month).padStart(2, '0')}-01`;
+  const endDate = `${year}-${String(month).padStart(2, '0')}-31`;
+  const result = await db.prepare(`
+    SELECT e.account_id, e.entry_date, e.quantity, e.entry_type, e.note
+    FROM milk_entries e
+    JOIN milk_accounts a ON e.account_id = a.id
+    WHERE a.user_id = ? AND a.year = ? AND a.month = ? AND e.entry_date >= ? AND e.entry_date <= ?
+  `).bind(userId, year, month, startDate, endDate).all();
+  return result.results;
+}
+
+export async function getMilkPaymentTotalsForMonth(db: D1Database, userId: number, year: number, month: number) {
+  const result = await db.prepare(`
+    SELECT p.account_id, COALESCE(SUM(p.amount), 0) as total
+    FROM milk_payments p
+    JOIN milk_accounts a ON p.account_id = a.id
+    WHERE a.user_id = ? AND a.year = ? AND a.month = ?
+    GROUP BY p.account_id
+  `).bind(userId, year, month).all();
   return result.results;
 }
 
@@ -219,8 +241,8 @@ export async function bulkAutofill(db: D1Database, accountId: number, quantity: 
     ).bind(accountId, dateStr, quantity, 'auto'));
     current.setUTCDate(current.getUTCDate() + 1);
   }
-  for (let i = 0; i < stmts.length; i += 10) {
-    const batch = stmts.slice(i, i + 10);
+  for (let i = 0; i < stmts.length; i += 50) {
+    const batch = stmts.slice(i, i + 50);
     await db.batch(batch);
   }
   return stmts.length;
@@ -251,15 +273,19 @@ export async function createPayment(db: D1Database, accountId: number, amount: n
   return result.meta?.last_row_id;
 }
 
-export async function updatePayment(db: D1Database, paymentId: number, amount: number, paymentDate: string, note: string) {
-  const result = await db.prepare(
-    'UPDATE milk_payments SET amount = ?, payment_date = ?, note = ? WHERE id = ?'
-  ).bind(amount, paymentDate, note || '', paymentId).run();
+export async function updatePayment(db: D1Database, paymentId: number, userId: number, amount: number, paymentDate: string, note: string) {
+  const result = await db.prepare(`
+    UPDATE milk_payments SET amount = ?, payment_date = ?, note = ?
+    WHERE id = ? AND account_id IN (SELECT id FROM milk_accounts WHERE user_id = ?)
+  `).bind(amount, paymentDate, note || '', paymentId, userId).run();
   return result.meta?.changes || 0;
 }
 
-export async function deletePayment(db: D1Database, paymentId: number) {
-  const result = await db.prepare('DELETE FROM milk_payments WHERE id = ?').bind(paymentId).run();
+export async function deletePayment(db: D1Database, paymentId: number, userId: number) {
+  const result = await db.prepare(`
+    DELETE FROM milk_payments
+    WHERE id = ? AND account_id IN (SELECT id FROM milk_accounts WHERE user_id = ?)
+  `).bind(paymentId, userId).run();
   return result.meta?.changes || 0;
 }
 
@@ -274,7 +300,6 @@ export async function ensureNotesTitleColumn(db: D1Database) {
 
 // Notes CRUD
 export async function getNotes(db: D1Database, userId: number) {
-  await ensureNotesTitleColumn(db);
   const result = await db.prepare(`
     SELECT n.*, group_concat(t.tag) as tags
     FROM notes n
@@ -287,7 +312,6 @@ export async function getNotes(db: D1Database, userId: number) {
 }
 
 export async function createNote(db: D1Database, userId: number, title: string, content: string, color: string, tags: string[]) {
-  await ensureNotesTitleColumn(db);
   const result = await db.prepare(
     'INSERT INTO notes (user_id, title, content, color) VALUES (?, ?, ?, ?)'
   ).bind(userId, title || '', content, color).run();
@@ -302,11 +326,13 @@ export async function createNote(db: D1Database, userId: number, title: string, 
 }
 
 export async function updateNote(db: D1Database, noteId: number, userId: number, title: string, content: string, color: string, tags: string[]) {
-  await ensureNotesTitleColumn(db);
-  await db.prepare(
+  const result = await db.prepare(
     'UPDATE notes SET title = ?, content = ?, color = ?, updated_at = datetime(\'now\') WHERE id = ? AND user_id = ?'
   ).bind(title || '', content, color, noteId, userId).run();
-  
+
+  const changes = result.meta?.changes || 0;
+  if (changes === 0) return 0;
+
   await db.prepare('DELETE FROM note_tags WHERE note_id = ?').bind(noteId).run();
   if (tags.length > 0) {
     const stmts = tags.map(tag => 
@@ -314,10 +340,12 @@ export async function updateNote(db: D1Database, noteId: number, userId: number,
     );
     await db.batch(stmts);
   }
+  return changes;
 }
 
 export async function deleteNote(db: D1Database, noteId: number, userId: number) {
-  await db.prepare('DELETE FROM notes WHERE id = ? AND user_id = ?').bind(noteId, userId).run();
+  const result = await db.prepare('DELETE FROM notes WHERE id = ? AND user_id = ?').bind(noteId, userId).run();
+  return result.meta?.changes || 0;
 }
 
 // Expenses CRUD
@@ -340,14 +368,16 @@ export async function createExpense(db: D1Database, userId: number, amount: numb
 }
 
 export async function updateExpense(db: D1Database, expenseId: number, userId: number, amount: number, category: string, note: string, date: string, color: string) {
-  await db.prepare(`
+  const result = await db.prepare(`
     UPDATE expenses SET amount = ?, category = ?, note = ?, expense_date = ?, color = ?
     WHERE id = ? AND user_id = ?
   `).bind(amount, category, note, date, color, expenseId, userId).run();
+  return result.meta?.changes || 0;
 }
 
 export async function deleteExpense(db: D1Database, expenseId: number, userId: number) {
-  await db.prepare('DELETE FROM expenses WHERE id = ? AND user_id = ?').bind(expenseId, userId).run();
+  const result = await db.prepare('DELETE FROM expenses WHERE id = ? AND user_id = ?').bind(expenseId, userId).run();
+  return result.meta?.changes || 0;
 }
 
 // Passwords CRUD
@@ -360,24 +390,32 @@ export async function getPasswords(db: D1Database, userId: number) {
   return result.results;
 }
 
+export async function getPasswordById(db: D1Database, passwordId: number, userId: number) {
+  return await db.prepare(
+    'SELECT * FROM passwords WHERE id = ? AND user_id = ?'
+  ).bind(passwordId, userId).first();
+}
+
 export async function createPassword(db: D1Database, userId: number, data: any) {
   const result = await db.prepare(`
     INSERT INTO passwords (user_id, service_name, service_id, email, password, category, color, website_url)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-  `).bind(userId, data.service_name, data.service_id, data.email, data.password, data.category, data.color || '#ffffff', data.website_url || '').run();
+  `).bind(userId, data.service_name, data.service_id || '', data.email || '', data.password, data.category || '', data.color || '#ffffff', data.website_url || '').run();
   return result.meta?.last_row_id;
 }
 
 export async function updatePassword(db: D1Database, passwordId: number, userId: number, data: any) {
-  await db.prepare(`
+  const result = await db.prepare(`
     UPDATE passwords SET 
       service_name = ?, service_id = ?, email = ?, password = ?, category = ?, color = ?, website_url = ?, updated_at = datetime('now')
     WHERE id = ? AND user_id = ?
-  `).bind(data.service_name, data.service_id, data.email, data.password, data.category, data.color || '#ffffff', data.website_url || '', passwordId, userId).run();
+  `).bind(data.service_name, data.service_id || '', data.email || '', data.password, data.category || '', data.color || '#ffffff', data.website_url || '', passwordId, userId).run();
+  return result.meta?.changes || 0;
 }
 
 export async function deletePassword(db: D1Database, passwordId: number, userId: number) {
-  await db.prepare('DELETE FROM passwords WHERE id = ? AND user_id = ?').bind(passwordId, userId).run();
+  const result = await db.prepare('DELETE FROM passwords WHERE id = ? AND user_id = ?').bind(passwordId, userId).run();
+  return result.meta?.changes || 0;
 }
 
 // Tool Usage Tracking Helpers
@@ -389,6 +427,17 @@ export async function recordToolUsage(db: D1Database, userId: number, toolId: st
       use_count = use_count + 1,
       last_used_at = datetime('now')
   `).bind(userId, toolId).run();
+}
+
+export function recordToolUsageBackground(context: any, db: D1Database, userId: number, toolId: string) {
+  const task = recordToolUsage(db, userId, toolId).catch((err) => {
+    console.error('Background tool usage tracking failed:', err);
+  });
+  const ctx = context?.locals?.runtime?.ctx || context?.runtime?.ctx;
+  if (ctx && typeof ctx.waitUntil === 'function') {
+    ctx.waitUntil(task);
+  }
+  return task;
 }
 
 export async function getToolUsage(db: D1Database, userId: number) {
@@ -553,14 +602,12 @@ export async function deleteNewspaperAccount(db: D1Database, accountId: number, 
   const account = await getNewspaperAccountById(db, accountId, userId);
   if (!account) return 0;
 
-  // Cascade delete payments and entries manually just in case
-  await db.prepare('DELETE FROM newspaper_payments WHERE account_id = ?').bind(accountId).run();
-  await db.prepare('DELETE FROM newspaper_entries WHERE account_id = ?').bind(accountId).run();
-  
-  const result = await db.prepare(
-    'DELETE FROM newspaper_accounts WHERE id = ? AND user_id = ?'
-  ).bind(accountId, userId).run();
-  return result.meta?.changes || 0;
+  const results = await db.batch([
+    db.prepare('DELETE FROM newspaper_payments WHERE account_id = ?').bind(accountId),
+    db.prepare('DELETE FROM newspaper_entries WHERE account_id = ?').bind(accountId),
+    db.prepare('DELETE FROM newspaper_accounts WHERE id = ? AND user_id = ?').bind(accountId, userId),
+  ]);
+  return results[2]?.meta?.changes || 0;
 }
 
 export async function getNewspaperEntries(db: D1Database, accountId: number, year: number, month: number) {
@@ -572,6 +619,32 @@ export async function getNewspaperEntries(db: D1Database, accountId: number, yea
     WHERE account_id = ? AND entry_date >= ? AND entry_date <= ?
     ORDER BY entry_date ASC
   `).bind(accountId, startDate, endDate).all();
+  return result.results;
+}
+
+export async function getNewspaperEntriesForMonth(db: D1Database, userId: number, year: number, month: number) {
+  const startDate = `${year}-${String(month).padStart(2, '0')}-01`;
+  const endDate = `${year}-${String(month).padStart(2, '0')}-31`;
+  const result = await db.prepare(`
+    SELECT e.account_id, e.entry_date, e.status, e.note
+    FROM newspaper_entries e
+    JOIN newspaper_accounts a ON e.account_id = a.id
+    WHERE a.user_id = ? AND e.entry_date >= ? AND e.entry_date <= ?
+    ORDER BY e.entry_date ASC
+  `).bind(userId, startDate, endDate).all();
+  return result.results;
+}
+
+export async function getNewspaperPaymentHistoryForMonth(db: D1Database, userId: number, year: number, month: number) {
+  const startDate = `${year}-${String(month).padStart(2, '0')}-01`;
+  const endDate = `${year}-${String(month).padStart(2, '0')}-31`;
+  const result = await db.prepare(`
+    SELECT p.*, a.name as accountName
+    FROM newspaper_payments p
+    JOIN newspaper_accounts a ON p.account_id = a.id
+    WHERE a.user_id = ? AND p.payment_date >= ? AND p.payment_date <= ?
+    ORDER BY p.payment_date DESC, p.id DESC
+  `).bind(userId, startDate, endDate).all();
   return result.results;
 }
 
@@ -602,8 +675,8 @@ export async function bulkSetNewspaperStatus(db: D1Database, accountId: number, 
     current.setUTCDate(current.getUTCDate() + 1);
   }
 
-  for (let i = 0; i < stmts.length; i += 10) {
-    const batch = stmts.slice(i, i + 10);
+  for (let i = 0; i < stmts.length; i += 50) {
+    const batch = stmts.slice(i, i + 50);
     await db.batch(batch);
   }
 }
@@ -641,4 +714,545 @@ export async function deleteNewspaperPayment(db: D1Database, paymentId: number, 
   ).bind(paymentId, accountId).run();
   return result.meta?.changes || 0;
 }
+
+// ==========================================
+// Tuition Fee Tracker Helper Methods
+// ==========================================
+
+export async function getTuitionStudents(db: D1Database, userId: number) {
+  const result = await db.prepare(
+    'SELECT * FROM tuition_students WHERE user_id = ? ORDER BY active DESC, student_name ASC, id ASC'
+  ).bind(userId).all();
+  return result.results;
+}
+
+export async function getTuitionStudentById(db: D1Database, studentId: number, userId: number) {
+  return await db.prepare(
+    'SELECT * FROM tuition_students WHERE id = ? AND user_id = ?'
+  ).bind(studentId, userId).first();
+}
+
+export async function createTuitionStudent(db: D1Database, userId: number, data: any) {
+  const result = await db.prepare(`
+    INSERT INTO tuition_students (user_id, student_name, subject, class_grade, phone, billing_model, fee_rate, due_day, start_date, active, notes)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).bind(
+    userId,
+    data.student_name,
+    data.subject || '',
+    data.class_grade || '',
+    data.phone || '',
+    data.billing_model || 'monthly',
+    data.fee_rate ?? 0,
+    data.due_day ?? 5,
+    data.start_date || null,
+    data.active ?? 1,
+    data.notes || ''
+  ).run();
+  return result.meta?.last_row_id;
+}
+
+export async function updateTuitionStudent(db: D1Database, studentId: number, userId: number, data: any) {
+  const result = await db.prepare(`
+    UPDATE tuition_students SET
+      student_name = ?, subject = ?, class_grade = ?, phone = ?,
+      billing_model = ?, fee_rate = ?, due_day = ?, start_date = ?, active = ?, notes = ?
+    WHERE id = ? AND user_id = ?
+  `).bind(
+    data.student_name,
+    data.subject || '',
+    data.class_grade || '',
+    data.phone || '',
+    data.billing_model || 'monthly',
+    data.fee_rate ?? 0,
+    data.due_day ?? 5,
+    data.start_date || null,
+    data.active ?? 1,
+    data.notes || '',
+    studentId,
+    userId
+  ).run();
+  return result.meta?.changes || 0;
+}
+
+export async function deleteTuitionStudent(db: D1Database, studentId: number, userId: number) {
+  const student = await getTuitionStudentById(db, studentId, userId);
+  if (!student) return 0;
+
+  const results = await db.batch([
+    db.prepare('DELETE FROM tuition_payments WHERE student_id = ?').bind(studentId),
+    db.prepare('DELETE FROM tuition_sessions WHERE student_id = ?').bind(studentId),
+    db.prepare('DELETE FROM tuition_students WHERE id = ? AND user_id = ?').bind(studentId, userId),
+  ]);
+  return results[2]?.meta?.changes || 0;
+}
+
+export async function getTuitionSessionsForMonth(db: D1Database, userId: number, year: number, month: number) {
+  const startDate = `${year}-${String(month).padStart(2, '0')}-01`;
+  const endDate = `${year}-${String(month).padStart(2, '0')}-31`;
+  const result = await db.prepare(`
+    SELECT s.*, st.student_name, st.subject
+    FROM tuition_sessions s
+    JOIN tuition_students st ON s.student_id = st.id
+    WHERE st.user_id = ? AND s.session_date >= ? AND s.session_date <= ?
+    ORDER BY s.session_date DESC, s.id DESC
+  `).bind(userId, startDate, endDate).all();
+  return result.results;
+}
+
+export async function createTuitionSession(db: D1Database, studentId: number, data: any) {
+  const result = await db.prepare(`
+    INSERT INTO tuition_sessions (student_id, session_date, hours, status, topic)
+    VALUES (?, ?, ?, ?, ?)
+  `).bind(studentId, data.session_date, data.hours ?? 1, data.status || 'attended', data.topic || '').run();
+  return result.meta?.last_row_id;
+}
+
+export async function deleteTuitionSession(db: D1Database, sessionId: number, userId: number) {
+  const result = await db.prepare(`
+    DELETE FROM tuition_sessions
+    WHERE id = ? AND student_id IN (SELECT id FROM tuition_students WHERE user_id = ?)
+  `).bind(sessionId, userId).run();
+  return result.meta?.changes || 0;
+}
+
+export async function getTuitionPaymentsForMonth(db: D1Database, userId: number, feeMonth: string) {
+  const result = await db.prepare(`
+    SELECT p.*, st.student_name, st.subject
+    FROM tuition_payments p
+    JOIN tuition_students st ON p.student_id = st.id
+    WHERE st.user_id = ? AND p.fee_month = ?
+    ORDER BY p.payment_date DESC, p.id DESC
+  `).bind(userId, feeMonth).all();
+  return result.results;
+}
+
+export async function createTuitionPayment(db: D1Database, studentId: number, data: any) {
+  const result = await db.prepare(`
+    INSERT INTO tuition_payments (student_id, amount, payment_date, fee_month, payment_mode, receipt_no, note)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).bind(
+    studentId,
+    data.amount,
+    data.payment_date,
+    data.fee_month,
+    data.payment_mode || 'UPI',
+    data.receipt_no || '',
+    data.note || ''
+  ).run();
+  return result.meta?.last_row_id;
+}
+
+export async function deleteTuitionPayment(db: D1Database, paymentId: number, userId: number) {
+  const result = await db.prepare(`
+    DELETE FROM tuition_payments
+    WHERE id = ? AND student_id IN (SELECT id FROM tuition_students WHERE user_id = ?)
+  `).bind(paymentId, userId).run();
+  return result.meta?.changes || 0;
+}
+
+// ==========================================
+// Rent Ledger Helper Methods
+// ==========================================
+
+export async function getRentProperties(db: D1Database, userId: number) {
+  const result = await db.prepare(
+    'SELECT * FROM rent_properties WHERE user_id = ? ORDER BY active DESC, property_name ASC, id ASC'
+  ).bind(userId).all();
+  return result.results;
+}
+
+export async function getRentPropertyById(db: D1Database, propertyId: number, userId: number) {
+  return await db.prepare(
+    'SELECT * FROM rent_properties WHERE id = ? AND user_id = ?'
+  ).bind(propertyId, userId).first();
+}
+
+export async function createRentProperty(db: D1Database, userId: number, data: any) {
+  const result = await db.prepare(`
+    INSERT INTO rent_properties
+      (user_id, role, property_name, party_name, phone, monthly_rent, security_deposit, due_day, agreement_start, agreement_end, notice_days, checklist_json, active, notes)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).bind(
+    userId,
+    data.role || 'landlord',
+    data.property_name,
+    data.party_name || '',
+    data.phone || '',
+    data.monthly_rent ?? 0,
+    data.security_deposit ?? 0,
+    data.due_day ?? 5,
+    data.agreement_start || null,
+    data.agreement_end || null,
+    data.notice_days ?? 30,
+    data.checklist_json || '{}',
+    data.active ?? 1,
+    data.notes || ''
+  ).run();
+  return result.meta?.last_row_id;
+}
+
+export async function updateRentProperty(db: D1Database, propertyId: number, userId: number, data: any) {
+  const result = await db.prepare(`
+    UPDATE rent_properties SET
+      role = ?, property_name = ?, party_name = ?, phone = ?,
+      monthly_rent = ?, security_deposit = ?, due_day = ?,
+      agreement_start = ?, agreement_end = ?, notice_days = ?,
+      active = ?, notes = ?
+    WHERE id = ? AND user_id = ?
+  `).bind(
+    data.role || 'landlord',
+    data.property_name,
+    data.party_name || '',
+    data.phone || '',
+    data.monthly_rent ?? 0,
+    data.security_deposit ?? 0,
+    data.due_day ?? 5,
+    data.agreement_start || null,
+    data.agreement_end || null,
+    data.notice_days ?? 30,
+    data.active ?? 1,
+    data.notes || '',
+    propertyId,
+    userId
+  ).run();
+  return result.meta?.changes || 0;
+}
+
+export async function updateRentChecklist(db: D1Database, propertyId: number, userId: number, checklistJson: string) {
+  const result = await db.prepare(
+    'UPDATE rent_properties SET checklist_json = ? WHERE id = ? AND user_id = ?'
+  ).bind(checklistJson, propertyId, userId).run();
+  return result.meta?.changes || 0;
+}
+
+export async function deleteRentProperty(db: D1Database, propertyId: number, userId: number) {
+  const prop = await getRentPropertyById(db, propertyId, userId);
+  if (!prop) return 0;
+
+  const results = await db.batch([
+    db.prepare('DELETE FROM rent_payments WHERE property_id = ?').bind(propertyId),
+    db.prepare('DELETE FROM rent_charges WHERE property_id = ?').bind(propertyId),
+    db.prepare('DELETE FROM rent_properties WHERE id = ? AND user_id = ?').bind(propertyId, userId),
+  ]);
+  return results[2]?.meta?.changes || 0;
+}
+
+export async function getRentChargesForMonth(db: D1Database, userId: number, rentMonth: string) {
+  const result = await db.prepare(`
+    SELECT c.*, p.property_name, p.party_name
+    FROM rent_charges c
+    JOIN rent_properties p ON c.property_id = p.id
+    WHERE p.user_id = ? AND c.rent_month = ?
+    ORDER BY c.charge_date DESC, c.id DESC
+  `).bind(userId, rentMonth).all();
+  return result.results;
+}
+
+export async function createRentCharge(db: D1Database, propertyId: number, data: any) {
+  const result = await db.prepare(`
+    INSERT INTO rent_charges (property_id, rent_month, charge_type, title, amount, charge_date)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).bind(
+    propertyId,
+    data.rent_month,
+    data.charge_type || 'utility',
+    data.title,
+    data.amount ?? 0,
+    data.charge_date
+  ).run();
+  return result.meta?.last_row_id;
+}
+
+export async function deleteRentCharge(db: D1Database, chargeId: number, userId: number) {
+  const result = await db.prepare(`
+    DELETE FROM rent_charges
+    WHERE id = ? AND property_id IN (SELECT id FROM rent_properties WHERE user_id = ?)
+  `).bind(chargeId, userId).run();
+  return result.meta?.changes || 0;
+}
+
+export async function getRentPaymentsForMonth(db: D1Database, userId: number, rentMonth: string) {
+  const result = await db.prepare(`
+    SELECT r.*, p.property_name, p.party_name
+    FROM rent_payments r
+    JOIN rent_properties p ON r.property_id = p.id
+    WHERE p.user_id = ? AND r.rent_month = ?
+    ORDER BY r.payment_date DESC, r.id DESC
+  `).bind(userId, rentMonth).all();
+  return result.results;
+}
+
+export async function createRentPayment(db: D1Database, propertyId: number, data: any) {
+  const result = await db.prepare(`
+    INSERT INTO rent_payments (property_id, rent_month, amount, payment_date, payment_mode, receipt_no, note)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).bind(
+    propertyId,
+    data.rent_month,
+    data.amount,
+    data.payment_date,
+    data.payment_mode || 'UPI',
+    data.receipt_no || '',
+    data.note || ''
+  ).run();
+  return result.meta?.last_row_id;
+}
+
+export async function deleteRentPayment(db: D1Database, paymentId: number, userId: number) {
+  const result = await db.prepare(`
+    DELETE FROM rent_payments
+    WHERE id = ? AND property_id IN (SELECT id FROM rent_properties WHERE user_id = ?)
+  `).bind(paymentId, userId).run();
+  return result.meta?.changes || 0;
+}
+
+// ==========================================
+// Subscription Tracker Helper Methods
+// ==========================================
+
+export async function getSubscriptions(db: D1Database, userId: number) {
+  const result = await db.prepare(`
+    SELECT * FROM subscriptions
+    WHERE user_id = ?
+    ORDER BY
+      CASE status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END,
+      next_renewal ASC,
+      id ASC
+  `).bind(userId).all();
+  return result.results;
+}
+
+export async function getSubscriptionById(db: D1Database, subId: number, userId: number) {
+  return await db.prepare(
+    'SELECT * FROM subscriptions WHERE id = ? AND user_id = ?'
+  ).bind(subId, userId).first();
+}
+
+export async function createSubscription(db: D1Database, userId: number, data: any) {
+  const result = await db.prepare(`
+    INSERT INTO subscriptions
+      (user_id, name, category, amount, billing_cycle, next_renewal, remind_days, payment_method, auto_renew, status, manage_url, notes)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).bind(
+    userId,
+    data.name,
+    data.category || 'other',
+    data.amount ?? 0,
+    data.billing_cycle || 'monthly',
+    data.next_renewal,
+    data.remind_days ?? 3,
+    data.payment_method || '',
+    data.auto_renew ?? 1,
+    data.status || 'active',
+    data.manage_url || '',
+    data.notes || ''
+  ).run();
+  return result.meta?.last_row_id;
+}
+
+export async function updateSubscription(db: D1Database, subId: number, userId: number, data: any) {
+  const result = await db.prepare(`
+    UPDATE subscriptions SET
+      name = ?, category = ?, amount = ?, billing_cycle = ?,
+      next_renewal = ?, remind_days = ?, payment_method = ?,
+      auto_renew = ?, status = ?, manage_url = ?, notes = ?
+    WHERE id = ? AND user_id = ?
+  `).bind(
+    data.name,
+    data.category || 'other',
+    data.amount ?? 0,
+    data.billing_cycle || 'monthly',
+    data.next_renewal,
+    data.remind_days ?? 3,
+    data.payment_method || '',
+    data.auto_renew ?? 1,
+    data.status || 'active',
+    data.manage_url || '',
+    data.notes || '',
+    subId,
+    userId
+  ).run();
+  return result.meta?.changes || 0;
+}
+
+export async function setSubscriptionStatus(db: D1Database, subId: number, userId: number, status: string) {
+  const result = await db.prepare(
+    'UPDATE subscriptions SET status = ? WHERE id = ? AND user_id = ?'
+  ).bind(status, subId, userId).run();
+  return result.meta?.changes || 0;
+}
+
+export async function renewSubscriptionRecord(
+  db: D1Database,
+  subId: number,
+  userId: number,
+  nextRenewal: string,
+  paymentData: { amount: number; paid_date: string; payment_method: string; note: string }
+) {
+  const results = await db.batch([
+    db.prepare(`
+      INSERT INTO subscription_payments (subscription_id, amount, paid_date, payment_method, note)
+      VALUES (?, ?, ?, ?, ?)
+    `).bind(subId, paymentData.amount, paymentData.paid_date, paymentData.payment_method || '', paymentData.note || ''),
+    db.prepare(`
+      UPDATE subscriptions SET next_renewal = ?, status = 'active'
+      WHERE id = ? AND user_id = ?
+    `).bind(nextRenewal, subId, userId),
+  ]);
+  return results[1]?.meta?.changes || 0;
+}
+
+export async function deleteSubscription(db: D1Database, subId: number, userId: number) {
+  const sub = await getSubscriptionById(db, subId, userId);
+  if (!sub) return 0;
+
+  const results = await db.batch([
+    db.prepare('DELETE FROM subscription_payments WHERE subscription_id = ?').bind(subId),
+    db.prepare('DELETE FROM subscriptions WHERE id = ? AND user_id = ?').bind(subId, userId),
+  ]);
+  return results[1]?.meta?.changes || 0;
+}
+
+export async function getSubscriptionPayments(db: D1Database, userId: number, limit = 25) {
+  const result = await db.prepare(`
+    SELECT p.*, s.name as subscription_name, s.category
+    FROM subscription_payments p
+    JOIN subscriptions s ON p.subscription_id = s.id
+    WHERE s.user_id = ?
+    ORDER BY p.paid_date DESC, p.id DESC
+    LIMIT ?
+  `).bind(userId, limit).all();
+  return result.results;
+}
+
+export async function createSubscriptionPayment(db: D1Database, subId: number, data: any) {
+  const result = await db.prepare(`
+    INSERT INTO subscription_payments (subscription_id, amount, paid_date, payment_method, note)
+    VALUES (?, ?, ?, ?, ?)
+  `).bind(subId, data.amount, data.paid_date, data.payment_method || '', data.note || '').run();
+  return result.meta?.last_row_id;
+}
+
+export async function deleteSubscriptionPayment(db: D1Database, paymentId: number, userId: number) {
+  const result = await db.prepare(`
+    DELETE FROM subscription_payments
+    WHERE id = ? AND subscription_id IN (SELECT id FROM subscriptions WHERE user_id = ?)
+  `).bind(paymentId, userId).run();
+  return result.meta?.changes || 0;
+}
+
+// ==========================================
+// Habit Tracker Helper Methods
+// ==========================================
+
+export async function getHabits(db: D1Database, userId: number) {
+  const result = await db.prepare(
+    'SELECT * FROM habits WHERE user_id = ? ORDER BY active DESC, id ASC'
+  ).bind(userId).all();
+  return result.results;
+}
+
+export async function getHabitById(db: D1Database, habitId: number, userId: number) {
+  return await db.prepare(
+    'SELECT * FROM habits WHERE id = ? AND user_id = ?'
+  ).bind(habitId, userId).first();
+}
+
+export async function createHabit(db: D1Database, userId: number, data: any) {
+  const result = await db.prepare(`
+    INSERT INTO habits (user_id, title, icon, color, frequency, target_per_week, reminder_time, active, notes)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).bind(
+    userId,
+    data.title,
+    data.icon || '⚡',
+    data.color || '#06b6d4',
+    data.frequency || 'daily',
+    data.target_per_week ?? 7,
+    data.reminder_time || '',
+    data.active ?? 1,
+    data.notes || ''
+  ).run();
+  return result.meta?.last_row_id;
+}
+
+export async function updateHabit(db: D1Database, habitId: number, userId: number, data: any) {
+  const result = await db.prepare(`
+    UPDATE habits SET
+      title = ?, icon = ?, color = ?, frequency = ?, target_per_week = ?,
+      reminder_time = ?, active = ?, notes = ?
+    WHERE id = ? AND user_id = ?
+  `).bind(
+    data.title,
+    data.icon || '⚡',
+    data.color || '#06b6d4',
+    data.frequency || 'daily',
+    data.target_per_week ?? 7,
+    data.reminder_time || '',
+    data.active ?? 1,
+    data.notes || '',
+    habitId,
+    userId
+  ).run();
+  return result.meta?.changes || 0;
+}
+
+export async function deleteHabit(db: D1Database, habitId: number, userId: number) {
+  const habit = await getHabitById(db, habitId, userId);
+  if (!habit) return 0;
+
+  const results = await db.batch([
+    db.prepare('DELETE FROM habit_logs WHERE habit_id = ?').bind(habitId),
+    db.prepare('DELETE FROM habits WHERE id = ? AND user_id = ?').bind(habitId, userId),
+  ]);
+  return results[1]?.meta?.changes || 0;
+}
+
+export async function getHabitLogsSince(db: D1Database, userId: number, sinceDate: string) {
+  const result = await db.prepare(`
+    SELECT l.*
+    FROM habit_logs l
+    JOIN habits h ON l.habit_id = h.id
+    WHERE h.user_id = ? AND l.log_date >= ?
+    ORDER BY l.log_date DESC
+  `).bind(userId, sinceDate).all();
+  return result.results;
+}
+
+export async function getHabitLogsForDate(db: D1Database, userId: number, logDate: string) {
+  const result = await db.prepare(`
+    SELECT l.habit_id, l.status
+    FROM habit_logs l
+    JOIN habits h ON l.habit_id = h.id
+    WHERE h.user_id = ? AND l.log_date = ?
+  `).bind(userId, logDate).all();
+  return result.results;
+}
+
+export async function upsertHabitLog(db: D1Database, habitId: number, logDate: string, status: string, note: string) {
+  const result = await db.prepare(`
+    INSERT INTO habit_logs (habit_id, log_date, status, note)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(habit_id, log_date) DO UPDATE SET
+      status = excluded.status,
+      note = excluded.note
+  `).bind(habitId, logDate, status, note).run();
+  return result.meta?.last_row_id || 1;
+}
+
+export async function getHabitLogForDay(db: D1Database, habitId: number, logDate: string) {
+  return await db.prepare(
+    'SELECT * FROM habit_logs WHERE habit_id = ? AND log_date = ?'
+  ).bind(habitId, logDate).first();
+}
+
+export async function deleteHabitLog(db: D1Database, habitId: number, logDate: string) {
+  const result = await db.prepare(
+    'DELETE FROM habit_logs WHERE habit_id = ? AND log_date = ?'
+  ).bind(habitId, logDate).run();
+  return result.meta?.changes || 0;
+}
+
+
 

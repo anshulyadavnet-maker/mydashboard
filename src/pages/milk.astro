@@ -9,9 +9,9 @@ import PaymentModal from '../components/PaymentModal.astro';
 import AutofillModal from '../components/AutofillModal.astro';
 import { getDB } from '../lib/db';
 import {
-  getAccounts, getSuppliers, getCategories, getEntriesForAccount,
-  getPaymentsForAccount, getPaymentHistory, checkAccountExists,
-  createAccount, recordToolUsage
+  getAccounts, getSuppliers, getCategories,
+  getMilkEntriesForMonth, getMilkPaymentTotalsForMonth,
+  getPaymentHistory, recordToolUsageBackground
 } from '../lib/db';
 import {
   daysInMonth, previousMonth, buildMatrixRow, detectMissingAutofills,
@@ -30,8 +30,8 @@ let groupedTotals: Record<string, any> = {};
 if (isLoggedIn) {
   const db = getDB(Astro);
 
-  // Record tool usage
-  await recordToolUsage(db, user.userId, 'milk');
+  // Record tool usage in background without blocking page render
+  recordToolUsageBackground(Astro, db, user.userId, 'milk');
 
   const url = new URL(Astro.request.url);
   month = parseInt(url.searchParams.get('m') || '');
@@ -45,29 +45,77 @@ if (isLoggedIn) {
   const monthNamesList = ['January','February','March','April','May','June','July','August','September','October','November','December'];
   monthName = monthNamesList[month - 1];
 
-  // Carry forward active accounts from previous month
   const { year: prevYear, month: prevMonth } = previousMonth(year, month);
-  const prevAccountRows = await db.prepare(
-    'SELECT * FROM milk_accounts WHERE user_id = ? AND active = 1 AND year = ? AND month = ?'
-  ).bind(user.userId, prevYear, prevMonth).all();
-  const carryForwardData = getCarryForwardData(prevAccountRows.results, year, month);
-  for (const cf of carryForwardData) {
-    const exists = await checkAccountExists(db, user.userId, cf.supplierId, cf.categoryId, cf.autogenTime, year, month);
-    if (!exists) {
-      await createAccount(db, cf);
-    }
+
+  // Fetch all required data for the month in parallel (1 roundtrip instead of N+1 sequential queries)
+  const [
+    prevAccountRows,
+    initialAccounts,
+    suppliersRes,
+    categoriesRes,
+    paymentHistoryRes,
+    allMonthEntries,
+    paymentTotalsList
+  ] = await Promise.all([
+    db.prepare('SELECT * FROM milk_accounts WHERE user_id = ? AND active = 1 AND year = ? AND month = ?')
+      .bind(user.userId, prevYear, prevMonth).all(),
+    getAccounts(db, user.userId, year, month),
+    getSuppliers(db, user.userId),
+    getCategories(db, user.userId),
+    getPaymentHistory(db, user.userId, year, month),
+    getMilkEntriesForMonth(db, user.userId, year, month),
+    getMilkPaymentTotalsForMonth(db, user.userId, year, month)
+  ]);
+
+  accounts = initialAccounts;
+  suppliersList = suppliersRes;
+  categoriesList = categoriesRes;
+  paymentHistoryList = paymentHistoryRes;
+
+  // Carry forward active accounts from previous month if missing
+  const existingAccountKeys = new Set(
+    (accounts as any[]).map(a => `${a.milksupplier_id}:${a.category_id}:${a.autogen_time}`)
+  );
+  const missingCarryForwards = getCarryForwardData(prevAccountRows.results, year, month)
+    .filter(cf => !existingAccountKeys.has(`${cf.supplierId}:${cf.categoryId}:${cf.autogenTime}`));
+
+  if (missingCarryForwards.length > 0) {
+    const cfStmts = missingCarryForwards.map(cf =>
+      db.prepare(`
+        INSERT OR IGNORE INTO milk_accounts
+          (user_id, milksupplier_id, category_id, rate, autogen_quantity, autogen_daily, autogen_time, year, month, start_date, end_date, active)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).bind(
+        cf.userId, cf.supplierId, cf.categoryId, cf.rate,
+        cf.autogenQuantity, cf.autogenDaily, cf.autogenTime,
+        cf.year, cf.month, cf.startDate, cf.endDate, cf.active
+      )
+    );
+    await db.batch(cfStmts);
+    accounts = await getAccounts(db, user.userId, year, month);
   }
 
-  // Fetch current month data
-  accounts = await getAccounts(db, user.userId, year, month);
-  suppliersList = await getSuppliers(db, user.userId);
-  categoriesList = await getCategories(db, user.userId);
-  paymentHistoryList = await getPaymentHistory(db, user.userId, year, month);
+  // Index entries and payment totals in memory by account_id
+  const entriesByAccount = new Map<number, any[]>();
+  for (const entry of allMonthEntries as any[]) {
+    const aid = Number(entry.account_id);
+    let list = entriesByAccount.get(aid);
+    if (!list) {
+      list = [];
+      entriesByAccount.set(aid, list);
+    }
+    list.push(entry);
+  }
+
+  const paymentTotalByAccount = new Map<number, number>();
+  for (const row of paymentTotalsList as any[]) {
+    paymentTotalByAccount.set(Number(row.account_id), Number(row.total) || 0);
+  }
 
   // Build matrix
   for (const acc of accounts) {
-    const dbEntries = await getEntriesForAccount(db, acc.id, year, month);
-    const totalPayments = Number(await getPaymentsForAccount(db, acc.id)) || 0;
+    const dbEntries = entriesByAccount.get(Number(acc.id)) || [];
+    const totalPayments = paymentTotalByAccount.get(Number(acc.id)) || 0;
     const row = buildMatrixRow(acc, dbEntries, totalDays, totalPayments);
     matrix[acc.id] = row;
     const { pending } = detectMissingAutofills(acc, dbEntries, year, month, totalDays);
@@ -556,20 +604,29 @@ const daysArray = Array.from({ length: 31 }, (_, i) => i + 1);
     }
 
     // Delete Payment
-    const delPayBtn = target.closest('.del-pay-btn') as HTMLElement;
+    const delPayBtn = target.closest('.del-pay-btn') as HTMLButtonElement;
     if (delPayBtn) {
       const payId = delPayBtn.getAttribute('data-id');
       if (confirm('Delete this payment permanently?')) {
+        const restore = (window as any).__setBtnLoading?.(delPayBtn, '...');
         const fd = new FormData();
         fd.append('action', 'delete_payment');
         if (payId) fd.append('payment_id', payId);
         fetch('/api/milk', { method: 'POST', body: fd })
           .then(res => res.json())
           .then(d => {
-            if (d.success) window.location.reload();
-            else alert(d.message || 'Failed.');
+            if (d.success) {
+              (window as any).__startNavProgress?.();
+              window.location.reload();
+            } else {
+              restore?.();
+              alert(d.message || 'Failed.');
+            }
           })
-          .catch(() => alert('Network error.'));
+          .catch(() => {
+            restore?.();
+            alert('Network error.');
+          });
       }
       return;
     }
@@ -578,28 +635,66 @@ const daysArray = Array.from({ length: 31 }, (_, i) => i + 1);
   // ─── Form Submissions ───
   document.getElementById('qtyForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    await fetch('/api/milk', { method: 'POST', body: new FormData(e.target as HTMLFormElement) });
-    window.location.reload();
+    const frm = e.target as HTMLFormElement;
+    const btn = frm.querySelector('button[type="submit"]') as HTMLButtonElement | null;
+    const restore = (window as any).__setBtnLoading?.(btn, 'Saving...');
+    try {
+      const res = await fetch('/api/milk', { method: 'POST', body: new FormData(frm) });
+      const d = await res.json().catch(() => ({}));
+      if (res.ok && d.success !== false) {
+        (window as any).__startNavProgress?.();
+        window.location.reload();
+      } else {
+        restore?.();
+        alert(d.message || 'Failed to update entry.');
+      }
+    } catch {
+      restore?.();
+      alert('Network error.');
+    }
   });
 
   document.getElementById('payForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    await fetch('/api/milk', { method: 'POST', body: new FormData(e.target as HTMLFormElement) });
-    window.location.reload();
+    const frm = e.target as HTMLFormElement;
+    const btn = frm.querySelector('button[type="submit"]') as HTMLButtonElement | null;
+    const restore = (window as any).__setBtnLoading?.(btn, 'Saving...');
+    try {
+      const res = await fetch('/api/milk', { method: 'POST', body: new FormData(frm) });
+      const d = await res.json().catch(() => ({}));
+      if (res.ok && d.success !== false) {
+        (window as any).__startNavProgress?.();
+        window.location.reload();
+      } else {
+        restore?.();
+        alert(d.message || 'Failed to save payment.');
+      }
+    } catch {
+      restore?.();
+      alert('Network error.');
+    }
   });
 
   document.getElementById('accForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const btn = (e.target as HTMLFormElement).querySelector('button[type="submit"]') as HTMLButtonElement;
+    const frm = e.target as HTMLFormElement;
+    const btn = frm.querySelector('button[type="submit"]') as HTMLButtonElement | null;
     const alertBox = document.getElementById('accAlert');
-    if (btn) btn.disabled = true;
+    const restore = (window as any).__setBtnLoading?.(btn, 'Saving...');
     try {
-      const res = await fetch('/api/milk', { method: 'POST', body: new FormData(e.target as HTMLFormElement) });
+      const res = await fetch('/api/milk', { method: 'POST', body: new FormData(frm) });
       const d = await res.json();
-      if (d.success) window.location.reload();
-      else if (alertBox) { alertBox.textContent = d.message || 'Failed.'; alertBox.style.display = 'block'; }
-    } catch { if (alertBox) { alertBox.textContent = 'Network error.'; alertBox.style.display = 'block'; } }
-    if (btn) btn.disabled = false;
+      if (d.success) {
+        (window as any).__startNavProgress?.();
+        window.location.reload();
+        return;
+      }
+      restore?.();
+      if (alertBox) { alertBox.textContent = d.message || 'Failed.'; alertBox.style.display = 'block'; }
+    } catch {
+      restore?.();
+      if (alertBox) { alertBox.textContent = 'Network error.'; alertBox.style.display = 'block'; }
+    }
   });
 
   // ─── Account & Supplier Management ───
@@ -630,26 +725,50 @@ const daysArray = Array.from({ length: 31 }, (_, i) => i + 1);
 
   document.getElementById('accDelBtn')?.addEventListener('click', async () => {
     if (!confirm('WARNING: Delete ALL entries and payments for this supplier THIS MONTH?')) return;
-    const fd = new FormData();
-    fd.append('action', 'delete_account');
-    const inputVal = (document.getElementById('accAccountId') as HTMLInputElement).value;
-    fd.append('account_id', inputVal);
-    const res = await fetch('/api/milk', { method: 'POST', body: fd });
-    const d = await res.json();
-    if (d.success) window.location.reload();
-    else alert(d.message || 'Failed.');
+    const btn = document.getElementById('accDelBtn') as HTMLButtonElement | null;
+    const restore = (window as any).__setBtnLoading?.(btn, 'Deleting...');
+    try {
+      const fd = new FormData();
+      fd.append('action', 'delete_account');
+      const inputVal = (document.getElementById('accAccountId') as HTMLInputElement).value;
+      fd.append('account_id', inputVal);
+      const res = await fetch('/api/milk', { method: 'POST', body: fd });
+      const d = await res.json();
+      if (d.success) {
+        (window as any).__startNavProgress?.();
+        window.location.reload();
+      } else {
+        restore?.();
+        alert(d.message || 'Failed.');
+      }
+    } catch {
+      restore?.();
+      alert('Network error.');
+    }
   });
 
   document.getElementById('supDelBtn')?.addEventListener('click', async () => {
     if (!confirm('CRITICAL: PERMANENTLY delete this supplier and ALL their data?')) return;
-    const fd = new FormData();
-    fd.append('action', 'delete_supplier');
-    const selectVal = (document.getElementById('accSupplierId') as HTMLSelectElement).value;
-    fd.append('supplier_id', selectVal);
-    const res = await fetch('/api/milk', { method: 'POST', body: fd });
-    const d = await res.json();
-    if (d.success) window.location.reload();
-    else alert(d.message || 'Failed.');
+    const btn = document.getElementById('supDelBtn') as HTMLButtonElement | null;
+    const restore = (window as any).__setBtnLoading?.(btn, 'Deleting...');
+    try {
+      const fd = new FormData();
+      fd.append('action', 'delete_supplier');
+      const selectVal = (document.getElementById('accSupplierId') as HTMLSelectElement).value;
+      fd.append('supplier_id', selectVal);
+      const res = await fetch('/api/milk', { method: 'POST', body: fd });
+      const d = await res.json();
+      if (d.success) {
+        (window as any).__startNavProgress?.();
+        window.location.reload();
+      } else {
+        restore?.();
+        alert(d.message || 'Failed.');
+      }
+    } catch {
+      restore?.();
+      alert('Network error.');
+    }
   });
 
   // Set today's date for payment date input
@@ -690,12 +809,13 @@ const daysArray = Array.from({ length: 31 }, (_, i) => i + 1);
       const btn = this;
       btn.disabled = true;
       btn.innerHTML = '<span class="spinner"></span> Auto-filling...';
-      for (const af of pendingAutofills) {
+      await Promise.all(pendingAutofills.map(af => {
         const fd = new FormData();
         fd.append('action', 'bulk_autofill');
         fd.append('account_id', String(af.account_id));
-        await fetch('/api/milk', { method: 'POST', body: fd });
-      }
+        return fetch('/api/milk', { method: 'POST', body: fd });
+      }));
+      window.__startNavProgress?.();
       window.location.reload();
     });
   }

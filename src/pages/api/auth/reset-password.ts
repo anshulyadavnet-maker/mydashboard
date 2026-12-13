@@ -1,68 +1,87 @@
 import type { APIRoute } from 'astro';
 import { getDB, getPasswordReset, deletePasswordReset, updateUserPassword } from '../../../lib/db';
 import { hashPassword } from '../../../lib/auth';
+import {
+  parseJsonBody,
+  jsonResponse,
+  getClientIp,
+  checkAndIncrementRateLimit,
+  clearRateLimit,
+} from '../../../lib/security';
 
 export const POST: APIRoute = async (context) => {
   const { request } = context;
   try {
-    const { email, token, password } = await request.json();
-    if (!email || !token || !password) {
-      return new Response(
-        JSON.stringify({ success: false, message: 'Email, code, and new password are required.' }), 
-        { status: 400 }
-      );
+    const body = await parseJsonBody<{ email?: string; token?: string; password?: string }>(request);
+    if (!body) {
+      return jsonResponse({ success: false, message: 'Invalid request payload.' }, 400);
     }
 
-    if (password.length < 6) {
-      return new Response(
-        JSON.stringify({ success: false, message: 'Password must be at least 6 characters long.' }), 
-        { status: 400 }
-      );
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const token = typeof body.token === 'string' ? body.token.trim() : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+
+    if (!email || !token || !password) {
+      return jsonResponse({ success: false, message: 'Email, code, and new password are required.' }, 400);
+    }
+
+    if (password.length < 8) {
+      return jsonResponse({ success: false, message: 'Password must be at least 8 characters long.' }, 400);
     }
 
     const db = getDB(context);
-    const resetRequest = await getPasswordReset(db, email, token);
+    const ip = getClientIp(request);
 
-    if (!resetRequest) {
-      return new Response(
-        JSON.stringify({ success: false, message: 'Invalid or expired reset code.' }), 
-        { status: 400 }
+    const ipLimit = await checkAndIncrementRateLimit(db, `reset:ip:${ip}`, 10, 900);
+    if (!ipLimit.allowed) {
+      return jsonResponse(
+        { success: false, message: 'Too many reset attempts. Please try again later.' },
+        429,
+        { 'Retry-After': String(ipLimit.retryAfter) }
       );
     }
 
-    // Check expiration
+    const emailLimit = await checkAndIncrementRateLimit(db, `reset:email:${email}`, 5, 900);
+    if (!emailLimit.allowed) {
+      // Invalidate active code after 5 failed attempts to prevent 6-digit brute force
+      await deletePasswordReset(db, email);
+      return jsonResponse(
+        { success: false, message: 'Too many invalid attempts. Please request a new reset code.' },
+        429,
+        { 'Retry-After': String(emailLimit.retryAfter) }
+      );
+    }
+
+    const resetRequest = await getPasswordReset(db, email, token);
+    if (!resetRequest) {
+      return jsonResponse({ success: false, message: 'Invalid or expired reset code.' }, 400);
+    }
+
     const expiresAt = new Date(resetRequest.expires_at as string);
     if (new Date() > expiresAt) {
-      // Clean up expired token
       await deletePasswordReset(db, email);
-      return new Response(
-        JSON.stringify({ success: false, message: 'Reset code has expired. Please request a new one.' }), 
-        { status: 400 }
-      );
+      return jsonResponse({ success: false, message: 'Reset code has expired. Please request a new one.' }, 400);
     }
 
-    // Hash the new password and update user record
     const passwordHash = await hashPassword(password);
     const updated = await updateUserPassword(db, email, passwordHash);
 
     if (updated === 0) {
-      return new Response(
-        JSON.stringify({ success: false, message: 'Failed to update password. User may not exist.' }), 
-        { status: 500 }
-      );
+      return jsonResponse({ success: false, message: 'Failed to update password.' }, 500);
     }
 
-    // Clean up reset token on successful reset
-    await deletePasswordReset(db, email);
+    await Promise.all([
+      deletePasswordReset(db, email),
+      clearRateLimit(db, `reset:email:${email}`),
+      clearRateLimit(db, `login:email:${email}`),
+    ]);
 
-    return new Response(
-      JSON.stringify({ success: true, message: 'Password has been reset successfully. Redirecting to login...' }), 
-      { 
-        status: 200,
-        headers: { 'Content-Type': 'application/json' }
-      }
-    );
-  } catch (err: any) {
-    return new Response(JSON.stringify({ success: false, message: 'Server error: ' + err.message }), { status: 500 });
+    return jsonResponse({
+      success: true,
+      message: 'Password has been reset successfully. Redirecting to login...',
+    });
+  } catch (err) {
+    console.error('Reset password error:', err);
+    return jsonResponse({ success: false, message: 'Unable to reset password right now.' }, 500);
   }
 };

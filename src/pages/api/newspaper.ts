@@ -220,6 +220,6 @@ export const POST: APIRoute = async (context) => {
     }
   } catch (err: any) {
     console.error('Newspaper API Error:', err);
-    return new Response(JSON.stringify({ success: false, message: 'Server error: ' + err.message }), { status: 500 });
+    return new Response(JSON.stringify({ success: false, message: 'Something went wrong.' }), { status: 500 });
   }
 };

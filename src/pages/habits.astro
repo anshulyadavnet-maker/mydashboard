@@ -1,0 +1,878 @@
+---
+import Layout from '../components/Layout.astro';
+import {
+  getDB,
+  getHabits,
+  getHabitLogsSince,
+  recordToolUsageBackground,
+} from '../lib/db';
+import { getLocalDateString } from '../lib/milk';
+
+const user = Astro.locals.user;
+const isLoggedIn = !!user;
+const todayLocal = getLocalDateString();
+
+function shiftDate(iso: string, deltaDays: number): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return dt.toISOString().slice(0, 10);
+}
+
+function getShortDayLabel(iso: string): string {
+  const dt = new Date(iso + 'T00:00:00Z');
+  return dt.toLocaleDateString('en-IN', { timeZone: 'UTC', weekday: 'short' }).slice(0, 2);
+}
+
+function computeStreaks(doneSet: Set<string>, skippedSet: Set<string>, today: string) {
+  // Current streak: consecutive done days ending today (or yesterday if today isn't logged yet)
+  let currentStreak = 0;
+  let cursor = doneSet.has(today) || skippedSet.has(today) ? today : shiftDate(today, -1);
+  for (let i = 0; i < 366; i++) {
+    if (doneSet.has(cursor)) {
+      currentStreak += 1;
+      cursor = shiftDate(cursor, -1);
+    } else if (skippedSet.has(cursor)) {
+      cursor = shiftDate(cursor, -1);
+    } else {
+      break;
+    }
+  }
+
+  // Longest historic streak across the loaded window (up to 365 days)
+  let longestStreak = 0;
+  let running = 0;
+  const startDay = shiftDate(today, -364);
+  for (let i = 0; i < 365; i++) {
+    const dStr = shiftDate(startDay, i);
+    if (doneSet.has(dStr)) {
+      running += 1;
+      if (running > longestStreak) longestStreak = running;
+    } else if (!skippedSet.has(dStr)) {
+      running = 0;
+    }
+  }
+
+  return { currentStreak, longestStreak };
+}
+
+const last7Days = Array.from({ length: 7 }, (_, i) => shiftDate(todayLocal, i - 6));
+
+// Build 20-week (140-day) GitHub-style activity grid aligned to Sunday columns
+const todayDt = new Date(todayLocal + 'T00:00:00Z');
+const todayDow = todayDt.getUTCDay(); // 0=Sun..6=Sat
+const gridEnd = todayLocal;
+const totalDaysInGrid = 19 * 7 + todayDow + 1;
+const gridStart = shiftDate(gridEnd, -(totalDaysInGrid - 1));
+const heatmapDates = Array.from({ length: totalDaysInGrid }, (_, i) => shiftDate(gridStart, i));
+
+const FREQ_LABELS: Record<string, string> = {
+  daily: 'Daily',
+  weekly: 'Weekly',
+  flexible: 'Flexible',
+};
+
+interface HabitCardRow {
+  habit: any;
+  doneSet: Set<string>;
+  skippedSet: Set<string>;
+  currentStreak: number;
+  longestStreak: number;
+  done30Count: number;
+  doneWeekCount: number;
+  consistencyPct: number;
+  doneToday: boolean;
+}
+
+let habits: any[] = [];
+let logs: any[] = [];
+let habitRows: HabitCardRow[] = [];
+let summary = {
+  activeCount: 0,
+  doneTodayCount: 0,
+  bestCurrentStreak: 0,
+  bestHistoricStreak: 0,
+  avg30Consistency: 0,
+};
+
+let gridCells: Array<{ date: string; doneCount: number; activeTotal: number; level: number; label: string }> = [];
+
+if (isLoggedIn) {
+  const db = getDB(Astro);
+  recordToolUsageBackground(Astro, db, user.userId, 'habits');
+
+  const since365 = shiftDate(todayLocal, -365);
+  const [habitsRes, logsRes] = await Promise.all([
+    getHabits(db, user.userId),
+    getHabitLogsSince(db, user.userId, since365),
+  ]);
+
+  habits = habitsRes as any[];
+  logs = logsRes as any[];
+
+  const doneByHabit = new Map<number, Set<string>>();
+  const skippedByHabit = new Map<number, Set<string>>();
+  const doneByDate = new Map<string, Set<number>>();
+
+  for (const log of logs) {
+    const hid = Number(log.habit_id);
+    const dStr = String(log.log_date);
+    if (log.status === 'done') {
+      let s = doneByHabit.get(hid);
+      if (!s) {
+        s = new Set<string>();
+        doneByHabit.set(hid, s);
+      }
+      s.add(dStr);
+
+      let ds = doneByDate.get(dStr);
+      if (!ds) {
+        ds = new Set<number>();
+        doneByDate.set(dStr, ds);
+      }
+      ds.add(hid);
+    } else if (log.status === 'skipped') {
+      let s = skippedByHabit.get(hid);
+      if (!s) {
+        s = new Set<string>();
+        skippedByHabit.set(hid, s);
+      }
+      s.add(dStr);
+    }
+  }
+
+  const last30Start = shiftDate(todayLocal, -29);
+
+  for (const h of habits) {
+    const hid = Number(h.id);
+    const doneSet = doneByHabit.get(hid) || new Set<string>();
+    const skippedSet = skippedByHabit.get(hid) || new Set<string>();
+    const { currentStreak, longestStreak } = computeStreaks(doneSet, skippedSet, todayLocal);
+
+    let done30Count = 0;
+    for (const dStr of doneSet) {
+      if (dStr >= last30Start && dStr <= todayLocal) done30Count += 1;
+    }
+
+    let doneWeekCount = 0;
+    for (const dStr of last7Days) {
+      if (doneSet.has(dStr)) doneWeekCount += 1;
+    }
+
+    const expected30 = h.frequency === 'daily'
+      ? 30
+      : Math.max(1, Math.round(((Number(h.target_per_week) || 3) * 30) / 7));
+    const consistencyPct = Math.min(100, Math.round((done30Count / expected30) * 100));
+    const doneToday = doneSet.has(todayLocal);
+
+    if (h.active === 1) {
+      summary.activeCount += 1;
+      if (doneToday) summary.doneTodayCount += 1;
+    }
+    if (currentStreak > summary.bestCurrentStreak) summary.bestCurrentStreak = currentStreak;
+    if (longestStreak > summary.bestHistoricStreak) summary.bestHistoricStreak = longestStreak;
+
+    habitRows.push({
+      habit: h,
+      doneSet,
+      skippedSet,
+      currentStreak,
+      longestStreak,
+      done30Count,
+      doneWeekCount,
+      consistencyPct,
+      doneToday,
+    });
+  }
+
+  const activeRows = habitRows.filter(r => r.habit.active === 1);
+  if (activeRows.length > 0) {
+    summary.avg30Consistency = Math.round(
+      activeRows.reduce((acc, r) => acc + r.consistencyPct, 0) / activeRows.length
+    );
+  }
+
+  const activeIds = new Set(activeRows.map(r => Number(r.habit.id)));
+  const activeTotal = Math.max(1, activeIds.size);
+
+  gridCells = heatmapDates.map(dStr => {
+    const daySet = doneByDate.get(dStr);
+    let doneCount = 0;
+    if (daySet) {
+      for (const id of daySet) {
+        if (activeIds.has(id) || activeIds.size === 0) doneCount += 1;
+      }
+    }
+    const ratio = activeRows.length > 0 ? doneCount / activeTotal : 0;
+    let level = 0;
+    if (doneCount > 0) {
+      if (ratio >= 0.99) level = 4;
+      else if (ratio >= 0.66) level = 3;
+      else if (ratio >= 0.33) level = 2;
+      else level = 1;
+    }
+    const dtLabel = new Date(dStr + 'T00:00:00Z').toLocaleDateString('en-IN', {
+      timeZone: 'UTC',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    });
+    return {
+      date: dStr,
+      doneCount,
+      activeTotal: activeRows.length,
+      level,
+      label: `${dtLabel}: ${doneCount}/${activeRows.length} completed`,
+    };
+  });
+}
+
+const habitsSchema = {
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "Can I track daily, weekly, and flexible habits?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Yes! Create custom daily, weekly target, or flexible habits with icons, colors, and instant Home dashboard toggles."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "How are habit streaks and consistency grids calculated?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Habit Tracker tracks your live current streak vs. your longest historic streak, 30-day completion rate, and a 20-week GitHub-style activity contribution grid."
+      }
+    }
+  ]
+};
+---
+<Layout
+  title="Habit Tracker | My Dashboard"
+  description="Build positive daily, weekly, and flexible habits. Track current vs longest historic streaks and analyze consistency with a GitHub-style activity contribution grid."
+  keywords="habit tracker, daily streak tracker, github contribution grid habits, consistency tracker, routine builder"
+  schema={habitsSchema}
+  accentColor="#06b6d4"
+>
+  {isLoggedIn ? (
+    <main class="container animate-fade-in pb-12">
+      <!-- Header -->
+      <div class="flex-between mb-4 flex-wrap gap-3">
+        <div>
+          <h1 class="h2 mb-1">⚡ Habit Tracker</h1>
+          <p class="text-muted text-sm">Build daily, weekly & flexible routines, track streaks, and visualize consistency.</p>
+        </div>
+        <button type="button" class="btn btn-primary" id="addHabitBtn">+ New Habit</button>
+      </div>
+
+      <!-- Summary Cards -->
+      <div class="grid gap-3 mb-6" style="grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));">
+        <div class="glass-card p-3">
+          <span class="text-xs text-muted block">Today's Progress</span>
+          <strong class="h3 mb-0" style="color: var(--accent-primary);">
+            {summary.doneTodayCount} / {summary.activeCount}
+          </strong>
+          <span class="text-xs text-muted block mt-1">{todayLocal}</span>
+        </div>
+        <div class="glass-card p-3">
+          <span class="text-xs text-muted block">Best Current Streak</span>
+          <strong class="h3 mb-0" style="color: var(--accent-warning);">🔥 {summary.bestCurrentStreak}d</strong>
+          <span class="text-xs text-muted block mt-1">Active consecutive run</span>
+        </div>
+        <div class="glass-card p-3">
+          <span class="text-xs text-muted block">Longest Historic Streak</span>
+          <strong class="h3 mb-0" style="color: var(--accent-success);">🏆 {summary.bestHistoricStreak}d</strong>
+          <span class="text-xs text-muted block mt-1">365-day all-time best</span>
+        </div>
+        <div class="glass-card p-3">
+          <span class="text-xs text-muted block">30-Day Consistency</span>
+          <strong class="h3 mb-0">{summary.avg30Consistency}%</strong>
+          <span class="text-xs text-muted block mt-1">Average across active habits</span>
+        </div>
+      </div>
+
+      <!-- GitHub-Style Activity Contribution Grid -->
+      {habits.length > 0 && (
+        <div class="glass-card mb-6 p-4">
+          <div class="flex-between mb-3 flex-wrap gap-2">
+            <div>
+              <h2 class="h4 mb-0">🟩 Activity Contribution Grid (Last 20 Weeks)</h2>
+              <p class="text-xs text-muted mb-0" id="heatmapSubtitle">Combined daily completion intensity across all active habits.</p>
+            </div>
+            <div class="flex gap-2 items-center flex-wrap">
+              <select id="heatmapHabitSelect" class="form-select" style="width:auto; font-size:0.8rem;">
+                <option value="all">All Active Habits</option>
+                {habits.map(h => (
+                  <option value={h.id}>{h.icon} {h.title}</option>
+                ))}
+              </select>
+              <div class="flex items-center gap-1 text-xs text-muted">
+                <span>Less</span>
+                <span class="hm-legend lvl-0"></span>
+                <span class="hm-legend lvl-1"></span>
+                <span class="hm-legend lvl-2"></span>
+                <span class="hm-legend lvl-3"></span>
+                <span class="hm-legend lvl-4"></span>
+                <span>More</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="heatmap-scroll">
+            <div class="heatmap-grid" id="heatmapGrid">
+              {gridCells.map(cell => (
+                <div
+                  class={`hm-cell lvl-${cell.level}`}
+                  data-date={cell.date}
+                  title={cell.label}
+                ></div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <!-- Filter Bar -->
+      {habits.length > 0 && (
+        <div class="glass-card mb-4 p-3">
+          <div class="flex gap-2 flex-wrap">
+            <input type="text" id="habitSearch" class="form-control flex-1" style="min-width:200px;" placeholder="Search habits...">
+            <select id="freqFilter" class="form-select" style="width:auto;">
+              <option value="">All Frequencies</option>
+              <option value="daily">Daily</option>
+              <option value="weekly">Weekly</option>
+              <option value="flexible">Flexible</option>
+            </select>
+            <select id="activeFilter" class="form-select" style="width:auto;">
+              <option value="active">Active Only</option>
+              <option value="">All Habits</option>
+              <option value="paused">Paused / Archived</option>
+            </select>
+          </div>
+        </div>
+      )}
+
+      <!-- Habit Cards Grid -->
+      {habitRows.length === 0 ? (
+        <div class="glass-card p-8 text-center mb-6">
+          <div style="font-size:2.5rem;" class="mb-2">⚡</div>
+          <h3 class="h4 mb-1">No habits created yet</h3>
+          <p class="text-muted text-sm mb-4">Add your daily, weekly, or flexible habits to start building streaks and seeing your GitHub-style consistency grid.</p>
+          <button type="button" class="btn btn-primary" id="emptyAddBtn">+ Create First Habit</button>
+        </div>
+      ) : (
+        <div class="grid gap-4 mb-6" style="grid-template-columns: repeat(auto-fill, minmax(315px, 1fr));">
+          {habitRows.map(({ habit, doneSet, skippedSet, currentStreak, longestStreak, done30Count, doneWeekCount, consistencyPct, doneToday }) => {
+            const safeColor = /^#[0-9a-fA-F]{6}$/.test(String(habit.color || '')) ? habit.color : '#06b6d4';
+            return (
+              <article
+                class="glass-card p-4 habit-card flex flex-col justify-between gap-3"
+                style={`border-top: 3px solid ${safeColor}; opacity: ${habit.active ? '1' : '0.68'};`}
+                data-search={`${habit.title} ${habit.notes}`.toLowerCase()}
+                data-freq={habit.frequency}
+                data-active={habit.active ? 'active' : 'paused'}
+              >
+                <div>
+                  <div class="flex-between items-start gap-2 mb-2">
+                    <div>
+                      <div class="flex items-center gap-2 flex-wrap mb-1">
+                        <span class="text-xs font-semibold" style={`color:${safeColor};`}>
+                          {FREQ_LABELS[habit.frequency] || 'Daily'}
+                          {habit.frequency !== 'daily' ? ` (${habit.target_per_week || 3}x/wk)` : ''}
+                        </span>
+                        {habit.reminder_time && (
+                          <span class="text-xs text-muted">⏰ {habit.reminder_time}</span>
+                        )}
+                      </div>
+                      <h3 class="h4 mb-0">{habit.icon} {habit.title}</h3>
+                    </div>
+
+                    <button
+                      type="button"
+                      class={`btn btn-sm toggle-day-btn ${doneToday ? 'btn-success' : 'btn-secondary'}`}
+                      data-habit-id={habit.id}
+                      data-date={todayLocal}
+                      data-status="done"
+                    >
+                      {doneToday ? '✓ Done Today' : '○ Mark Done'}
+                    </button>
+                  </div>
+
+                  <!-- Streak & Consistency Stats -->
+                  <div class="grid gap-2 mt-3" style="grid-template-columns: repeat(3, 1fr);">
+                    <div class="metric-box">
+                      <span class="text-xs text-muted block">Current Streak</span>
+                      <strong style="color: var(--accent-warning);">🔥 {currentStreak}d</strong>
+                    </div>
+                    <div class="metric-box">
+                      <span class="text-xs text-muted block">Longest Streak</span>
+                      <strong style="color: var(--accent-success);">🏆 {longestStreak}d</strong>
+                    </div>
+                    <div class="metric-box">
+                      <span class="text-xs text-muted block">30d Rate</span>
+                      <strong>{consistencyPct}% ({done30Count})</strong>
+                    </div>
+                  </div>
+
+                  <!-- Last 7 Days Checkboxes -->
+                  <div class="mt-3">
+                    <div class="flex-between text-xs text-muted mb-1">
+                      <span>Last 7 Days</span>
+                      <span>
+                        {habit.frequency === 'daily'
+                          ? `${doneWeekCount}/7 days`
+                          : `${doneWeekCount}/${habit.target_per_week || 3} weekly target`}
+                      </span>
+                    </div>
+                    <div class="week-strip">
+                      {last7Days.map(dStr => {
+                        const isDone = doneSet.has(dStr);
+                        const isSkip = skippedSet.has(dStr);
+                        const isTodayCell = dStr === todayLocal;
+                        return (
+                          <button
+                            type="button"
+                            class={`day-pill ${isDone ? 'is-done' : isSkip ? 'is-skip' : ''} ${isTodayCell ? 'is-today' : ''}`}
+                            style={isDone ? `background:${safeColor}; border-color:${safeColor}; color:#fff;` : ''}
+                            data-habit-id={habit.id}
+                            data-date={dStr}
+                            data-status="done"
+                            title={`Toggle ${dStr}`}
+                          >
+                            <span class="day-lbl">{getShortDayLabel(dStr)}</span>
+                            <span class="day-mark">{isDone ? '✓' : isSkip ? '–' : dStr.slice(8)}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {habit.notes && (
+                    <div class="text-xs text-muted mt-2" style="word-break:break-word;">📝 {habit.notes}</div>
+                  )}
+                </div>
+
+                <div class="flex gap-2 flex-wrap pt-2" style="border-top: 1px solid var(--border-color);">
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-secondary toggle-day-btn"
+                    data-habit-id={habit.id}
+                    data-date={todayLocal}
+                    data-status="skipped"
+                    title="Skip today without breaking streak"
+                  >
+                    ⏭ Skip Today
+                  </button>
+                  <button type="button" class="btn btn-sm btn-secondary ml-auto edit-habit-btn" data-id={habit.id}>
+                    ✏️ Edit
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      <!-- Safe JSON Hydration -->
+      <script id="habitsBootstrap" type="application/json" set:html={JSON.stringify({
+        habits,
+        logs,
+        heatmapDates,
+        todayLocal,
+      }).replace(/</g, '\\u003c')} />
+    </main>
+  ) : (
+    <!-- Public SEO Landing View -->
+    <main class="container animate-fade-in pb-12">
+      <section class="glass-card p-6 mb-6 text-center">
+        <div style="font-size:3rem;" class="mb-2">⚡</div>
+        <h1 class="h1 mb-2">Habit Tracker</h1>
+        <p class="text-muted mx-auto mb-5" style="max-width:620px;">
+          Build positive daily, weekly, and flexible habits. Toggle completion straight from your home dashboard, protect your streaks, and watch your consistency grow on a GitHub-style activity grid.
+        </p>
+        <div class="flex justify-center gap-3 flex-wrap">
+          <a href="/register" class="btn btn-primary">Create Free Account</a>
+          <a href="/login" class="btn btn-secondary">Login</a>
+        </div>
+      </section>
+
+      <div class="grid gap-4 mb-6" style="grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));">
+        <div class="glass-card p-4">
+          <h3 class="h4 mb-1">🔥 Current vs. Longest Streak</h3>
+          <p class="text-sm text-muted mb-0">Track live consecutive days alongside your 365-day all-time best streak and 30-day completion rate.</p>
+        </div>
+        <div class="glass-card p-4">
+          <h3 class="h4 mb-1">🟩 GitHub Activity Grid</h3>
+          <p class="text-sm text-muted mb-0">Visualize 20 weeks of habit momentum combined across all habits or filtered for one routine.</p>
+        </div>
+        <div class="glass-card p-4">
+          <h3 class="h4 mb-1">🏠 1-Tap Home Toggles</h3>
+          <p class="text-sm text-muted mb-0">Check off Today's Habits directly from the main Dashboard Portal without switching pages.</p>
+        </div>
+      </div>
+    </main>
+  )}
+
+  <!-- Add / Edit Habit Modal -->
+  <div id="habitModal" class="modal-overlay" style="display:none;">
+    <div class="modal-content" style="max-width: 500px; width: 95%;">
+      <div class="modal-header">
+        <h3 class="modal-title" id="habitModalTitle">New Habit</h3>
+        <button type="button" class="modal-close" onclick="document.getElementById('habitModal').style.display='none'">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="flex gap-1 flex-wrap mb-3" id="habitPresets">
+          <span class="text-xs text-muted mr-1" style="align-self:center;">Quick fill:</span>
+          <button type="button" class="btn btn-xs btn-secondary preset-btn" data-title="Drink 3L Water" data-icon="💧" data-color="#0284c7" data-freq="daily">💧 Water</button>
+          <button type="button" class="btn btn-xs btn-secondary preset-btn" data-title="Workout / Walk" data-icon="🏃" data-color="#10b981" data-freq="daily">🏃 Workout</button>
+          <button type="button" class="btn btn-xs btn-secondary preset-btn" data-title="Read 20 Mins" data-icon="📖" data-color="#8b5cf6" data-freq="daily">📖 Reading</button>
+          <button type="button" class="btn btn-xs btn-secondary preset-btn" data-title="Meditate" data-icon="🧘" data-color="#06b6d4" data-freq="daily">🧘 Meditate</button>
+          <button type="button" class="btn btn-xs btn-secondary preset-btn" data-title="Weekly Review" data-icon="📅" data-color="#f59e0b" data-freq="weekly">📅 Weekly</button>
+        </div>
+
+        <form id="habitForm" class="flex flex-col gap-3">
+          <input type="hidden" name="action" value="save_habit">
+          <input type="hidden" name="id" id="hbId" value="0">
+
+          <div class="grid gap-3" style="grid-template-columns: 76px 1fr 76px;">
+            <div>
+              <label class="form-label">Icon</label>
+              <input type="text" name="icon" id="hbIcon" class="form-control text-center" value="⚡" maxlength="4">
+            </div>
+            <div>
+              <label class="form-label">Habit Title *</label>
+              <input type="text" name="title" id="hbTitle" class="form-control" required placeholder="e.g. Morning Walk, Read 10 pages">
+            </div>
+            <div>
+              <label class="form-label">Color</label>
+              <input type="color" name="color" id="hbColor" class="form-control" value="#06b6d4" style="padding:0.2rem; height:38px;">
+            </div>
+          </div>
+
+          <div class="grid gap-3" style="grid-template-columns: 1fr 1fr 1fr;">
+            <div>
+              <label class="form-label">Frequency</label>
+              <select name="frequency" id="hbFreq" class="form-select">
+                <option value="daily">Daily</option>
+                <option value="weekly">Weekly Goal</option>
+                <option value="flexible">Flexible</option>
+              </select>
+            </div>
+            <div>
+              <label class="form-label">Days / Week</label>
+              <input type="number" min="1" max="7" name="target_per_week" id="hbTarget" class="form-control" value="7">
+            </div>
+            <div>
+              <label class="form-label">Target Time</label>
+              <input type="time" name="reminder_time" id="hbTime" class="form-control">
+            </div>
+          </div>
+
+          <div>
+            <label class="form-label">Notes / Cue</label>
+            <input type="text" name="notes" id="hbNotes" class="form-control" placeholder="e.g. Right after waking up">
+          </div>
+
+          <label class="flex items-center gap-2 text-sm">
+            <input type="checkbox" id="hbActive" checked style="accent-color:var(--accent-primary);">
+            <span>Active habit (shows on Home dashboard &amp; daily progress)</span>
+          </label>
+
+          <div class="flex gap-2 mt-2">
+            <button type="button" id="delHabitBtn" class="btn btn-danger" style="display:none;">Delete</button>
+            <button type="submit" class="btn btn-primary flex-1">Save Habit</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+</Layout>
+
+<script>
+  const bootstrapEl = document.getElementById('habitsBootstrap');
+  if (bootstrapEl) {
+    const boot = JSON.parse(bootstrapEl.textContent || '{}');
+    const habitsMap = new Map<string, any>();
+    (boot.habits || []).forEach((h: any) => habitsMap.set(String(h.id), h));
+
+    function showModal(id: string) {
+      const el = document.getElementById(id);
+      if (el) el.style.display = 'flex';
+    }
+
+    document.querySelectorAll('.modal-overlay').forEach(ov => {
+      ov.addEventListener('click', (e) => {
+        if (e.target === ov) (ov as HTMLElement).style.display = 'none';
+      });
+    });
+
+    async function postHabit(payload: Record<string, any>, btn: HTMLButtonElement | null, loadingText: string) {
+      const restore = (window as any).__setBtnLoading?.(btn, loadingText);
+      try {
+        const res = await fetch('/api/habits', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success !== false) {
+          (window as any).__startNavProgress?.();
+          window.location.reload();
+        } else {
+          restore?.();
+          alert(data.message || 'Operation failed.');
+        }
+      } catch {
+        restore?.();
+        alert('Network error. Please try again.');
+      }
+    }
+
+    // Add / Edit Habit
+    const habitForm = document.getElementById('habitForm') as HTMLFormElement | null;
+    const hbFreq = document.getElementById('hbFreq') as HTMLSelectElement | null;
+    const hbTarget = document.getElementById('hbTarget') as HTMLInputElement | null;
+
+    hbFreq?.addEventListener('change', () => {
+      if (!hbTarget) return;
+      if (hbFreq.value === 'daily') hbTarget.value = '7';
+      else if (hbTarget.value === '7') hbTarget.value = '3';
+    });
+
+    function openNewHabitModal() {
+      habitForm?.reset();
+      document.getElementById('habitModalTitle')!.textContent = 'New Habit';
+      (document.getElementById('hbId') as HTMLInputElement).value = '0';
+      (document.getElementById('hbIcon') as HTMLInputElement).value = '⚡';
+      (document.getElementById('hbColor') as HTMLInputElement).value = '#06b6d4';
+      (document.getElementById('hbTarget') as HTMLInputElement).value = '7';
+      (document.getElementById('hbActive') as HTMLInputElement).checked = true;
+      document.getElementById('habitPresets')!.style.display = 'flex';
+      document.getElementById('delHabitBtn')!.style.display = 'none';
+      showModal('habitModal');
+    }
+
+    document.getElementById('addHabitBtn')?.addEventListener('click', openNewHabitModal);
+    document.getElementById('emptyAddBtn')?.addEventListener('click', openNewHabitModal);
+
+    document.querySelectorAll('.preset-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        (document.getElementById('hbTitle') as HTMLInputElement).value = btn.getAttribute('data-title') || '';
+        (document.getElementById('hbIcon') as HTMLInputElement).value = btn.getAttribute('data-icon') || '⚡';
+        (document.getElementById('hbColor') as HTMLInputElement).value = btn.getAttribute('data-color') || '#06b6d4';
+        const freq = btn.getAttribute('data-freq') || 'daily';
+        if (hbFreq) hbFreq.value = freq;
+        if (hbTarget) hbTarget.value = freq === 'daily' ? '7' : '1';
+      });
+    });
+
+    document.querySelectorAll('.edit-habit-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-id') || '';
+        const h = habitsMap.get(id);
+        if (!h || !habitForm) return;
+        habitForm.reset();
+        document.getElementById('habitModalTitle')!.textContent = 'Edit Habit';
+        document.getElementById('habitPresets')!.style.display = 'none';
+        (document.getElementById('hbId') as HTMLInputElement).value = String(h.id);
+        (document.getElementById('hbTitle') as HTMLInputElement).value = h.title || '';
+        (document.getElementById('hbIcon') as HTMLInputElement).value = h.icon || '⚡';
+        (document.getElementById('hbColor') as HTMLInputElement).value = /^#[0-9a-fA-F]{6}$/.test(h.color || '') ? h.color : '#06b6d4';
+        (document.getElementById('hbFreq') as HTMLSelectElement).value = h.frequency || 'daily';
+        (document.getElementById('hbTarget') as HTMLInputElement).value = String(h.target_per_week ?? 7);
+        (document.getElementById('hbTime') as HTMLInputElement).value = h.reminder_time || '';
+        (document.getElementById('hbNotes') as HTMLInputElement).value = h.notes || '';
+        (document.getElementById('hbActive') as HTMLInputElement).checked = h.active == 1;
+        document.getElementById('delHabitBtn')!.style.display = 'inline-flex';
+        showModal('habitModal');
+      });
+    });
+
+    habitForm?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const payload: Record<string, any> = Object.fromEntries(new FormData(habitForm).entries());
+      payload.active = (document.getElementById('hbActive') as HTMLInputElement).checked ? 1 : 0;
+      const btn = habitForm.querySelector('button[type="submit"]') as HTMLButtonElement | null;
+      postHabit(payload, btn, 'Saving...');
+    });
+
+    document.getElementById('delHabitBtn')?.addEventListener('click', () => {
+      if (!confirm('Delete this habit and ALL its streak history?')) return;
+      const id = (document.getElementById('hbId') as HTMLInputElement).value;
+      postHabit({ action: 'delete_habit', id }, document.getElementById('delHabitBtn') as HTMLButtonElement, '...');
+    });
+
+    // Toggle Day Completion (Today button + 7-day strip)
+    document.querySelectorAll('.toggle-day-btn, .day-pill').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const habitId = btn.getAttribute('data-habit-id');
+        const logDate = btn.getAttribute('data-date');
+        const status = btn.getAttribute('data-status') || 'done';
+        if (!habitId || !logDate) return;
+        postHabit({ action: 'toggle_log', habit_id: habitId, log_date: logDate, status }, btn as HTMLButtonElement, '...');
+      });
+    });
+
+    // Interactive Heatmap Habit Filter
+    const hmSelect = document.getElementById('heatmapHabitSelect') as HTMLSelectElement | null;
+    const hmGrid = document.getElementById('heatmapGrid') as HTMLDivElement | null;
+    const hmSubtitle = document.getElementById('heatmapSubtitle') as HTMLParagraphElement | null;
+
+    hmSelect?.addEventListener('change', () => {
+      if (!hmGrid) return;
+      const selectedId = hmSelect.value;
+      const activeIds = new Set((boot.habits || []).filter((h: any) => h.active == 1).map((h: any) => Number(h.id)));
+      const doneMap = new Map<string, number>();
+
+      (boot.logs || []).forEach((l: any) => {
+        if (l.status !== 'done') return;
+        const hid = Number(l.habit_id);
+        if (selectedId === 'all') {
+          if (activeIds.has(hid) || activeIds.size === 0) {
+            doneMap.set(l.log_date, (doneMap.get(l.log_date) || 0) + 1);
+          }
+        } else if (String(hid) === selectedId) {
+          doneMap.set(l.log_date, 1);
+        }
+      });
+
+      const denom = selectedId === 'all' ? Math.max(1, activeIds.size) : 1;
+      hmGrid.querySelectorAll('.hm-cell').forEach(cell => {
+        const el = cell as HTMLElement;
+        const dStr = el.dataset.date || '';
+        const cnt = doneMap.get(dStr) || 0;
+        const ratio = cnt / denom;
+        let lvl = 0;
+        if (cnt > 0) {
+          if (ratio >= 0.99) lvl = 4;
+          else if (ratio >= 0.66) lvl = 3;
+          else if (ratio >= 0.33) lvl = 2;
+          else lvl = 1;
+        }
+        el.className = `hm-cell lvl-${lvl}`;
+        el.title = selectedId === 'all'
+          ? `${dStr}: ${cnt}/${activeIds.size} completed`
+          : `${dStr}: ${cnt ? 'Completed' : 'Not completed'}`;
+      });
+
+      if (hmSubtitle) {
+        if (selectedId === 'all') {
+          hmSubtitle.textContent = 'Combined daily completion intensity across all active habits.';
+        } else {
+          const h = habitsMap.get(selectedId);
+          hmSubtitle.textContent = `20-week activity history for ${h ? h.title : 'selected habit'}.`;
+        }
+      }
+    });
+
+    // Search & Filters
+    const habitSearch = document.getElementById('habitSearch') as HTMLInputElement | null;
+    const freqFilter = document.getElementById('freqFilter') as HTMLSelectElement | null;
+    const activeFilter = document.getElementById('activeFilter') as HTMLSelectElement | null;
+
+    function filterHabits() {
+      const q = (habitSearch?.value || '').trim().toLowerCase();
+      const freq = freqFilter?.value || '';
+      const act = activeFilter?.value || '';
+      document.querySelectorAll('.habit-card').forEach(card => {
+        const el = card as HTMLElement;
+        const matchQ = !q || (el.dataset.search || '').includes(q);
+        const matchF = !freq || el.dataset.freq === freq;
+        const matchA = !act || el.dataset.active === act;
+        el.style.display = matchQ && matchF && matchA ? 'flex' : 'none';
+      });
+    }
+
+    habitSearch?.addEventListener('input', filterHabits);
+    freqFilter?.addEventListener('change', filterHabits);
+    activeFilter?.addEventListener('change', filterHabits);
+    filterHabits();
+  }
+</script>
+
+<style>
+  .habit-card {
+    transition: transform 0.2s, box-shadow 0.2s;
+  }
+  .habit-card:hover {
+    transform: translateY(-2px);
+  }
+  .metric-box {
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    padding: 0.45rem 0.55rem;
+    text-align: center;
+  }
+  .heatmap-scroll {
+    overflow-x: auto;
+    padding-bottom: 0.25rem;
+  }
+  .heatmap-grid {
+    display: grid;
+    grid-template-rows: repeat(7, 13px);
+    grid-auto-flow: column;
+    grid-auto-columns: 13px;
+    gap: 3px;
+    width: max-content;
+  }
+  .hm-cell, .hm-legend {
+    width: 13px;
+    height: 13px;
+    border-radius: 3px;
+    display: inline-block;
+  }
+  .hm-legend {
+    width: 11px;
+    height: 11px;
+  }
+  .lvl-0 { background: rgba(148, 163, 184, 0.16); border: 1px solid rgba(148, 163, 184, 0.18); }
+  .lvl-1 { background: rgba(6, 182, 212, 0.28); }
+  .lvl-2 { background: rgba(6, 182, 212, 0.52); }
+  .lvl-3 { background: rgba(6, 182, 212, 0.78); }
+  .lvl-4 { background: #06b6d4; box-shadow: 0 0 6px rgba(6, 182, 212, 0.35); }
+
+  .week-strip {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 0.3rem;
+  }
+  .day-pill {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 0.3rem 0.15rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-color);
+    background: rgba(255, 255, 255, 0.03);
+    color: var(--text-primary);
+    cursor: pointer;
+    font-size: 0.7rem;
+    line-height: 1.15;
+    transition: transform 0.12s, border-color 0.12s;
+  }
+  .day-pill:hover {
+    border-color: var(--accent-primary);
+    transform: translateY(-1px);
+  }
+  .day-pill.is-today {
+    outline: 1px dashed var(--accent-primary);
+    outline-offset: 1px;
+  }
+  .day-pill.is-skip {
+    background: rgba(245, 158, 11, 0.16);
+    border-color: rgba(245, 158, 11, 0.45);
+    color: var(--accent-warning);
+  }
+  .day-lbl {
+    font-size: 0.6rem;
+    opacity: 0.75;
+  }
+  .day-mark {
+    font-weight: 700;
+    margin-top: 2px;
+  }
+</style>

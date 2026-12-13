@@ -66,7 +66,8 @@ const isPagesDev = Astro.url.hostname.endsWith('pages.dev');
   )}
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+  <noscript><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet"></noscript>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="manifest" href="/manifest.webmanifest">
   <script is:inline>
@@ -91,7 +92,12 @@ const isPagesDev = Astro.url.hostname.endsWith('pages.dev');
             passwords: '/passwords',
             calculator: '/calculator',
             'age-calculator': '/age-calculator',
-            newspaper: '/newspaper'
+            newspaper: '/newspaper',
+            cylinder: '/cylinder',
+            tuition: '/tuition',
+            rent: '/rent',
+            subscriptions: '/subscriptions',
+            habits: '/habits'
           };
           const target = urlMap[defaultApp];
           if (target) {
@@ -106,6 +112,7 @@ const isPagesDev = Astro.url.hostname.endsWith('pages.dev');
   </script>
 </head>
 <body>
+  <div id="navProgressBar" aria-hidden="true"></div>
   <nav class="main-nav">
     <div class="container flex gap-4 items-center">
       <!-- Brand Logo / Name -->
@@ -114,19 +121,9 @@ const isPagesDev = Astro.url.hostname.endsWith('pages.dev');
         <strong style="letter-spacing: -0.03em; font-weight: 800; font-size: 1.15rem; color: var(--accent-primary); background: linear-gradient(135deg, var(--accent-primary), var(--accent-secondary)); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">MYDASHBOARD.CO.IN</strong>
       </a>
 
-      <!-- Desktop Nav Links -->
-      <div class="desktop-nav-links flex gap-2">
-        <a href="/" class="nav-link">🏠 Dashboard</a>
-        {Astro.locals.user && (
-          <>
-            <a href="/milk" class="nav-link">🥛 Milk Ledger</a>
-            <a href="/newspaper" class="nav-link">📰 Newspaper</a>
-            <a href="/expenses" class="nav-link">💸 Expenses</a>
-            <a href="/notes" class="nav-link">📝 Notes</a>
-            <a href="/passwords" class="nav-link">🔑 Passwords</a>
-            <a href="/cylinder" class="nav-link">🔥 Cylinder</a>
-          </>
-        )}
+      <!-- Desktop Nav Links (populated from pinned 4 apps) -->
+      <div class="desktop-nav-links flex gap-2" id="desktopNavLinks">
+        <a href="/" class="nav-link">🏠 Home</a>
       </div>
       
       <!-- Right side controls (Theme & Settings & Auth) -->
@@ -156,8 +153,93 @@ const isPagesDev = Astro.url.hostname.endsWith('pages.dev');
 
   <!-- Mobile Bottom Navigation Bar -->
   <nav class="mobile-bottom-nav">
-    <!-- Populated dynamically by buildBottomNav script -->
+    <!-- Populated dynamically by __buildNavBars script -->
   </nav>
+
+  <script is:inline>
+    (function() {
+      var NAV_ITEMS = {
+        home: { name: 'Home', desktopName: 'Home', icon: '🏠', href: '/' },
+        milk: { name: 'Milk', desktopName: 'Milk Ledger', icon: '🥛', href: '/milk' },
+        newspaper: { name: 'Newspaper', desktopName: 'Newspaper', icon: '📰', href: '/newspaper' },
+        expenses: { name: 'Expenses', desktopName: 'Expenses', icon: '💸', href: '/expenses' },
+        notes: { name: 'Notes', desktopName: 'Notes', icon: '📝', href: '/notes' },
+        passwords: { name: 'Vault', desktopName: 'Passwords', icon: '🔑', href: '/passwords' },
+        calculator: { name: 'Calc', desktopName: 'Calculator', icon: '📊', href: '/calculator' },
+        'age-calculator': { name: 'Age', desktopName: 'Age', icon: '🎂', href: '/age-calculator' },
+        cylinder: { name: 'Gas', desktopName: 'Cylinder', icon: '🔥', href: '/cylinder' },
+        tuition: { name: 'Tuition', desktopName: 'Tuition', icon: '🎓', href: '/tuition' },
+        rent: { name: 'Rent', desktopName: 'Rent', icon: '🏠', href: '/rent' },
+        subscriptions: { name: 'Subs', desktopName: 'Subscriptions', icon: '💳', href: '/subscriptions' },
+        habits: { name: 'Habits', desktopName: 'Habits', icon: '⚡', href: '/habits' },
+        login: { name: 'Login', desktopName: 'Login', icon: '👤', href: '/login' }
+      };
+
+      function getAllowedKeys(loggedIn) {
+        return loggedIn
+          ? ['home', 'milk', 'newspaper', 'expenses', 'notes', 'passwords', 'calculator', 'age-calculator', 'cylinder', 'tuition', 'rent', 'subscriptions', 'habits']
+          : ['home', 'calculator', 'age-calculator', 'login'];
+      }
+
+      function getPinnedApps() {
+        var loggedIn = document.documentElement.getAttribute('data-logged-in') === 'true';
+        var allowedKeys = getAllowedKeys(loggedIn);
+        var pinned = [];
+        try {
+          pinned = JSON.parse(localStorage.getItem('pinned_apps') || '[]');
+        } catch (e) {}
+
+        if (Array.isArray(pinned)) {
+          pinned = pinned.filter(function(id) { return allowedKeys.indexOf(id) !== -1; });
+        }
+
+        if (!Array.isArray(pinned) || pinned.length !== 4) {
+          pinned = loggedIn
+            ? ['home', 'milk', 'expenses', 'notes']
+            : ['home', 'calculator', 'age-calculator', 'login'];
+          try { localStorage.setItem('pinned_apps', JSON.stringify(pinned)); } catch (e) {}
+        }
+        return pinned;
+      }
+
+      function buildNavBars() {
+        var pinned = getPinnedApps();
+        var path = window.location.pathname;
+        var desktopNav = document.getElementById('desktopNavLinks');
+        var mobileNav = document.querySelector('.mobile-bottom-nav');
+
+        if (desktopNav) {
+          desktopNav.innerHTML = pinned.map(function(id) {
+            var item = NAV_ITEMS[id];
+            if (!item) return '';
+            var isActive = path === item.href || (item.href !== '/' && path.indexOf(item.href) === 0);
+            return '<a href="' + item.href + '" class="nav-link' + (isActive ? ' active' : '') + '">' + item.icon + ' ' + item.desktopName + '</a>';
+          }).join('');
+        }
+
+        if (mobileNav) {
+          mobileNav.innerHTML = pinned.map(function(id) {
+            var item = NAV_ITEMS[id];
+            if (!item) return '';
+            var isActive = path === item.href || (item.href !== '/' && path.indexOf(item.href) === 0);
+            return '<a href="' + item.href + '" class="mobile-nav-link' + (isActive ? ' active' : '') + '"><span class="mobile-nav-icon">' + item.icon + '</span><span class="mobile-nav-text">' + item.name + '</span></a>';
+          }).join('');
+        }
+
+        document.querySelectorAll('.desktop-nav-links a[href="/"], .mobile-bottom-nav a[href="/"], .nav-brand').forEach(function(link) {
+          link.addEventListener('click', function() {
+            sessionStorage.setItem('dashboard_override', 'true');
+          });
+        });
+      }
+
+      window.__NAV_ITEMS = NAV_ITEMS;
+      window.__getAllowedNavKeys = getAllowedKeys;
+      window.__getPinnedApps = getPinnedApps;
+      window.__buildNavBars = buildNavBars;
+      buildNavBars();
+    })();
+  </script>
 
   <!-- Settings Modal -->
   <div id="settingsModal" class="modal-overlay" style="display:none;">
@@ -190,13 +272,17 @@ const isPagesDev = Astro.url.hostname.endsWith('pages.dev');
             <option value="calculator">Smart Calculator</option>
             <option value="age-calculator">Age Calculator</option>
             <option value="cylinder">Cylinder Tracker</option>
+            <option value="tuition">Tuition Fee Tracker</option>
+            <option value="rent">Rent Ledger</option>
+            <option value="subscriptions">Subscription Tracker</option>
+            <option value="habits">Habit Tracker</option>
           </select>
           <span class="text-xs text-muted mt-1" style="display:block;">The app will load this page automatically when visited.</span>
         </div>
 
         <!-- Pin Apps checklist -->
         <div>
-          <label class="form-label">Pin 4 Apps to Bottom Nav Bar</label>
+          <label class="form-label">Pin 4 Apps to Desktop Header &amp; Mobile Nav</label>
           <div class="pin-apps-list mt-2" id="settingsPinContainer">
             <!-- Dynamically populated checklist -->
           </div>
@@ -215,6 +301,20 @@ const isPagesDev = Astro.url.hostname.endsWith('pages.dev');
 </body>
 
 <style is:global>
+  #navProgressBar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    height: 3px;
+    width: 0;
+    background: var(--accent-primary);
+    box-shadow: 0 0 8px var(--accent-primary);
+    z-index: 9999;
+    pointer-events: none;
+    opacity: 0;
+    transition: width 0.35s ease, opacity 0.2s ease;
+  }
+
   .btn-icon {
     background: none;
     border: 1px solid var(--border-color);
@@ -374,85 +474,10 @@ const isPagesDev = Astro.url.hostname.endsWith('pages.dev');
 </style>
 
 <script>
-  // ─── Constants & Dynamic Bottom Nav Config ───
-  const ALL_ITEMS = {
-    home: { name: 'Home', icon: '🏠', href: '/' },
-    milk: { name: 'Milk', icon: '🥛', href: '/milk' },
-    newspaper: { name: 'Newspaper', icon: '📰', href: '/newspaper' },
-    expenses: { name: 'Expenses', icon: '💸', href: '/expenses' },
-    notes: { name: 'Notes', icon: '📝', href: '/notes' },
-    passwords: { name: 'Vault', icon: '🔑', href: '/passwords' },
-    calculator: { name: 'Calc', icon: '📊', href: '/calculator' },
-    'age-calculator': { name: 'Age', icon: '🎂', href: '/age-calculator' },
-    cylinder: { name: 'Gas', icon: '🔥', href: '/cylinder' },
-    login: { name: 'Login', icon: '👤', href: '/login' }
-  };
-
   const isLoggedIn = document.documentElement.getAttribute('data-logged-in') === 'true';
 
-  function buildBottomNav() {
-    const mobileNav = document.querySelector('.mobile-bottom-nav');
-    if (!mobileNav) return;
-    
-    let pinned = [];
-    try {
-      pinned = JSON.parse(localStorage.getItem('pinned_apps') || '[]');
-    } catch(e) {}
-    
-    const allowedKeys = isLoggedIn 
-      ? ['home', 'milk', 'newspaper', 'expenses', 'notes', 'passwords', 'calculator', 'age-calculator', 'cylinder']
-      : ['home', 'calculator', 'age-calculator', 'login'];
-      
-    if (pinned && Array.isArray(pinned)) {
-      pinned = pinned.filter(id => allowedKeys.includes(id));
-    }
-    
-    if (!pinned || !Array.isArray(pinned) || pinned.length !== 4) {
-      pinned = isLoggedIn 
-        ? ['home', 'milk', 'expenses', 'notes'] 
-        : ['home', 'calculator', 'age-calculator', 'login'];
-      localStorage.setItem('pinned_apps', JSON.stringify(pinned));
-    }
-
-    const path = window.location.pathname;
-    mobileNav.innerHTML = pinned.map(id => {
-      const item = (ALL_ITEMS as any)[id];
-      if (!item) return '';
-      const isActive = path === item.href || (item.href !== '/' && path.startsWith(item.href));
-      return `
-        <a href="${item.href}" class="mobile-nav-link ${isActive ? 'active' : ''}">
-          <span class="mobile-nav-icon">${item.icon}</span>
-          <span class="mobile-nav-text">${item.name}</span>
-        </a>
-      `;
-    }).join('');
-    
-    // Bind click events on home links to save override
-    mobileNav.querySelectorAll('a[href="/"]').forEach(link => {
-      link.addEventListener('click', () => {
-        sessionStorage.setItem('dashboard_override', 'true');
-      });
-    });
-  }
-
-  // Build nav on start
-  buildBottomNav();
-
-  // Desktop Home Link dashboard override
-  document.querySelectorAll('.desktop-nav-links a[href="/"], .nav-brand').forEach(link => {
-    link.addEventListener('click', () => {
-      sessionStorage.setItem('dashboard_override', 'true');
-    });
-  });
-
-  // Highlight active desktop links
-  const currentPath = window.location.pathname;
-  document.querySelectorAll('.desktop-nav-links .nav-link').forEach(link => {
-    const href = link.getAttribute('href');
-    if (href === currentPath || (href !== '/' && currentPath.startsWith(href || ''))) {
-      link.classList.add('active');
-    }
-  });
+  // Ensure nav bars are built on start
+  (window as any).__buildNavBars?.();
 
   // Theme Toggle Button (Cycles system -> dark -> light -> system)
   const themeToggle = document.getElementById('theme-toggle');
@@ -480,24 +505,12 @@ const isPagesDev = Astro.url.hostname.endsWith('pages.dev');
   const settingsPinContainer = document.getElementById('settingsPinContainer') as HTMLDivElement;
   const pinWarning = document.getElementById('pinWarning') as HTMLSpanElement;
 
-  const PIN_OPTIONS = isLoggedIn 
-    ? [
-        { id: 'home', name: 'Home 🏠' },
-        { id: 'milk', name: 'Milk Ledger 🥛' },
-        { id: 'newspaper', name: 'Newspaper Ledger 📰' },
-        { id: 'expenses', name: 'Expenses 💸' },
-        { id: 'notes', name: 'Notes 📝' },
-        { id: 'passwords', name: 'Vault 🔑' },
-        { id: 'calculator', name: 'Calculator 📊' },
-        { id: 'age-calculator', name: 'Age 🎂' },
-        { id: 'cylinder', name: 'Cylinder 🔥' }
-      ]
-    : [
-        { id: 'home', name: 'Home 🏠' },
-        { id: 'calculator', name: 'Calculator 📊' },
-        { id: 'age-calculator', name: 'Age 🎂' },
-        { id: 'login', name: 'Login 👤' }
-      ];
+  const navItems = (window as any).__NAV_ITEMS || {};
+  const allowedNavKeys: string[] = (window as any).__getAllowedNavKeys?.(isLoggedIn) || [];
+  const PIN_OPTIONS = allowedNavKeys.map((id: string) => ({
+    id,
+    name: `${navItems[id]?.desktopName || id} ${navItems[id]?.icon || ''}`.trim()
+  }));
 
   function openSettings() {
     // 1. Set values from localStorage
@@ -505,24 +518,7 @@ const isPagesDev = Astro.url.hostname.endsWith('pages.dev');
     settingsDefaultOpen.value = localStorage.getItem('default_open_app') || 'none';
     
     // 2. Populate pinning checklist
-    let pinned: string[] = [];
-    try {
-      pinned = JSON.parse(localStorage.getItem('pinned_apps') || '[]');
-    } catch(e) {}
-    
-    const allowedKeys = isLoggedIn 
-      ? ['home', 'milk', 'newspaper', 'expenses', 'notes', 'passwords', 'calculator', 'age-calculator', 'cylinder']
-      : ['home', 'calculator', 'age-calculator', 'login'];
-      
-    if (pinned && Array.isArray(pinned)) {
-      pinned = pinned.filter(id => allowedKeys.includes(id));
-    }
-    
-    if (!pinned || pinned.length !== 4) {
-      pinned = isLoggedIn 
-        ? ['home', 'milk', 'expenses', 'notes'] 
-        : ['home', 'calculator', 'age-calculator', 'login'];
-    }
+    const pinned: string[] = (window as any).__getPinnedApps?.() || [];
 
     settingsPinContainer.innerHTML = PIN_OPTIONS.map(opt => `
       <label class="pin-checkbox-label">
@@ -588,11 +584,91 @@ const isPagesDev = Astro.url.hostname.endsWith('pages.dev');
     const pinned = checked.map(c => c.value);
     localStorage.setItem('pinned_apps', JSON.stringify(pinned));
 
-    // Close and reload nav bar & settings override
+    // Close and reload nav bars & settings override
     closeSettings();
-    buildBottomNav();
+    (window as any).__buildNavBars?.();
     window.location.reload();
   });
+
+  // ─── Global Navigation Progress, Prefetching & Button Loading Helper ───
+  const navProgressBar = document.getElementById('navProgressBar') as HTMLDivElement | null;
+  let navProgressTimer: number | undefined;
+
+  function startNavProgress() {
+    if (!navProgressBar) return;
+    window.clearTimeout(navProgressTimer);
+    navProgressBar.style.opacity = '1';
+    navProgressBar.style.width = '35%';
+    navProgressTimer = window.setTimeout(() => {
+      if (navProgressBar.style.opacity === '1') navProgressBar.style.width = '85%';
+    }, 150);
+  }
+
+  function resetNavProgress() {
+    if (!navProgressBar) return;
+    window.clearTimeout(navProgressTimer);
+    navProgressBar.style.opacity = '0';
+    navProgressBar.style.width = '0';
+  }
+
+  window.addEventListener('pageshow', resetNavProgress);
+  window.addEventListener('beforeunload', startNavProgress);
+  (window as any).__startNavProgress = startNavProgress;
+  (window as any).__setBtnLoading = (btn: HTMLButtonElement | null, loadingText: string) => {
+    if (!btn) return () => {};
+    const originalHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = `<span class="spinner" style="width:14px;height:14px;vertical-align:middle;margin-right:6px;"></span>${loadingText}`;
+    return () => {
+      btn.disabled = false;
+      btn.innerHTML = originalHtml;
+    };
+  };
+
+  // Instant visual feedback on internal navigation clicks
+  document.addEventListener('click', (e) => {
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const link = (e.target as HTMLElement)?.closest('a') as HTMLAnchorElement | null;
+    if (!link) return;
+    const href = link.getAttribute('href') || '';
+    if (!href || href.startsWith('#') || link.target === '_blank' || link.hasAttribute('download')) return;
+    try {
+      const targetUrl = new URL(link.href, window.location.origin);
+      if (targetUrl.origin === window.location.origin && targetUrl.href !== window.location.href) {
+        startNavProgress();
+      }
+    } catch {}
+  });
+
+  // Visual feedback on GET/navigation form submits (month selectors, logout)
+  document.addEventListener('submit', (e) => {
+    if (e.defaultPrevented) return;
+    const frm = e.target as HTMLFormElement;
+    if (frm && (frm.method?.toLowerCase() === 'get' || frm.action?.includes('/api/auth/logout'))) {
+      startNavProgress();
+    }
+  });
+
+  // Prefetch internal page routes on hover/touchstart
+  const prefetchedUrls = new Set<string>();
+  const saveData = (navigator as any).connection?.saveData === true;
+  if (!saveData) {
+    const prefetchLink = (e: Event) => {
+      if (prefetchedUrls.size >= 12) return;
+      const link = (e.target as HTMLElement)?.closest('a') as HTMLAnchorElement | null;
+      if (!link) return;
+      const href = link.getAttribute('href') || '';
+      if (!href.startsWith('/') || href.startsWith('/api/') || href === window.location.pathname) return;
+      if (prefetchedUrls.has(href)) return;
+      prefetchedUrls.add(href);
+      const hint = document.createElement('link');
+      hint.rel = 'prefetch';
+      hint.href = href;
+      document.head.appendChild(hint);
+    };
+    document.addEventListener('pointerenter', prefetchLink, { capture: true, passive: true });
+    document.addEventListener('touchstart', prefetchLink, { capture: true, passive: true });
+  }
 
   // ─── Real Viewer Activity Analytics Tracking ───
   (function() {

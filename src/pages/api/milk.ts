@@ -72,11 +72,14 @@ export const POST: APIRoute = async (context) => {
           return new Response(JSON.stringify({ success: false, message: 'Please select or create a supplier.' }), { status: 400 });
         }
         if (accountId > 0) {
-          await updateAccount(db, accountId, user.userId, {
+          const updated = await updateAccount(db, accountId, user.userId, {
             supplierId: effectiveSupplierId, categoryId, rate,
             autogenQuantity, autogenDaily, autogenTime,
             startDate, endDate, active,
           });
+          if (!updated) {
+            return new Response(JSON.stringify({ success: false, message: 'Account not found.' }), { status: 404 });
+          }
         } else {
           const exists = await checkAccountExists(db, user.userId, effectiveSupplierId, categoryId, autogenTime, year, month);
           if (exists) {
@@ -97,7 +100,8 @@ export const POST: APIRoute = async (context) => {
       case 'delete_account': {
         const accountId = parseInt(formData.get('account_id') as string) || 0;
         if (!accountId) return new Response(JSON.stringify({ success: false, message: 'Account ID required.' }), { status: 400 });
-        await deleteAccount(db, accountId, user.userId);
+        const deleted = await deleteAccount(db, accountId, user.userId);
+        if (!deleted) return new Response(JSON.stringify({ success: false, message: 'Account not found.' }), { status: 404 });
         return new Response(JSON.stringify({ success: true }));
       }
       case 'delete_supplier': {
@@ -114,6 +118,8 @@ export const POST: APIRoute = async (context) => {
         const note = formData.get('note') as string || '';
         const quantity = quantityStr === '' || quantityStr === null ? 0 : parseFloat(quantityStr);
         if (!accountId || !entryDate) return new Response(JSON.stringify({ success: false, message: 'Account and date required.' }), { status: 400 });
+        const acc = await getAccountById(db, accountId, user.userId);
+        if (!acc) return new Response(JSON.stringify({ success: false, message: 'Account not found.' }), { status: 404 });
         await upsertEntry(db, accountId, entryDate, quantity, 'manual', note);
         return new Response(JSON.stringify({ success: true }));
       }
@@ -137,6 +143,8 @@ export const POST: APIRoute = async (context) => {
         const paymentDate = (formData.get('payment_date') as string) || getLocalDateString();
         const note = (formData.get('note') as string) || '';
         if (!accountId || amount <= 0) return new Response(JSON.stringify({ success: false, message: 'Account and valid amount required.' }), { status: 400 });
+        const acc = await getAccountById(db, accountId, user.userId);
+        if (!acc) return new Response(JSON.stringify({ success: false, message: 'Account not found.' }), { status: 404 });
         await createPayment(db, accountId, amount, paymentDate, note);
         return new Response(JSON.stringify({ success: true }));
       }
@@ -146,21 +154,23 @@ export const POST: APIRoute = async (context) => {
         const paymentDate = (formData.get('payment_date') as string) || getLocalDateString();
         const note = (formData.get('note') as string) || '';
         if (!paymentId || amount <= 0) return new Response(JSON.stringify({ success: false, message: 'Payment ID and valid amount required.' }), { status: 400 });
-        await updatePayment(db, paymentId, amount, paymentDate, note);
+        const updated = await updatePayment(db, paymentId, user.userId, amount, paymentDate, note);
+        if (!updated) return new Response(JSON.stringify({ success: false, message: 'Payment not found.' }), { status: 404 });
         return new Response(JSON.stringify({ success: true }));
       }
       case 'delete_payment': {
         const paymentId = parseInt(formData.get('payment_id') as string) || 0;
         if (!paymentId) return new Response(JSON.stringify({ success: false, message: 'Payment ID required.' }), { status: 400 });
-        await deletePayment(db, paymentId);
+        const deleted = await deletePayment(db, paymentId, user.userId);
+        if (!deleted) return new Response(JSON.stringify({ success: false, message: 'Payment not found.' }), { status: 404 });
         return new Response(JSON.stringify({ success: true }));
       }
       default:
-        return new Response(JSON.stringify({ success: false, message: 'Unknown action: ' + action }), { status: 400 });
+        return new Response(JSON.stringify({ success: false, message: 'Invalid action.' }), { status: 400 });
     }
   } catch (err: any) {
-    console.error('API Error:', err);
-    return new Response(JSON.stringify({ success: false, message: 'Server error: ' + err.message }), { status: 500 });
+    console.error('Milk API Error:', err);
+    return new Response(JSON.stringify({ success: false, message: 'Something went wrong.' }), { status: 500 });
   }
 };
 
@@ -180,6 +190,7 @@ export const GET: APIRoute = async (context) => {
     }
     return new Response(JSON.stringify({ success: false, message: 'Unknown GET action.' }), { status: 400 });
   } catch (err: any) {
-    return new Response(JSON.stringify({ success: false, message: 'Server error: ' + err.message }), { status: 500 });
+    console.error('Milk GET Error:', err);
+    return new Response(JSON.stringify({ success: false, message: 'Something went wrong.' }), { status: 500 });
   }
 };

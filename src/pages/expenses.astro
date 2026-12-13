@@ -1,6 +1,6 @@
 ---
 import Layout from '../components/Layout.astro';
-import { getDB, getExpenses, recordToolUsage } from '../lib/db';
+import { getDB, getExpenses, recordToolUsageBackground } from '../lib/db';
 import { getLocalDateString } from '../lib/milk';
 
 const user = Astro.locals.user;
@@ -17,7 +17,7 @@ if (!year) year = now.getFullYear();
 
 if (isLoggedIn) {
   const db = getDB(Astro);
-  await recordToolUsage(db, user.userId, 'expenses');
+  recordToolUsageBackground(Astro, db, user.userId, 'expenses');
   expenses = await getExpenses(db, user.userId, year, month);
   
   // Group expenses by date
@@ -111,7 +111,7 @@ const monthName = monthNames[month - 1];
           sortedDates.map(date => (
             <div class="expense-day-group mb-4">
               <div class="text-xs fw-bold text-muted mb-2 px-1 uppercase" style="letter-spacing:0.05em;">
-                {new Date(date).toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
+                {new Date(date + 'T00:00:00Z').toLocaleDateString('en-IN', { timeZone: 'UTC', weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
               </div>
               <div class="glass-card overflow-hidden">
                 <table class="w-100">
@@ -280,6 +280,9 @@ const monthName = monthNames[month - 1];
     document.getElementById('expModalTitle')!.textContent = 'Add Expense';
     (document.getElementById('expAction') as HTMLInputElement).value = 'create';
     (document.getElementById('expId') as HTMLInputElement).value = '';
+    const now = new Date();
+    const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    (document.getElementById('expDate') as HTMLInputElement).value = localToday;
     document.getElementById('expDelBtn')!.style.display = 'none';
     showModal();
   });
@@ -307,25 +310,52 @@ const monthName = monthNames[month - 1];
     e.preventDefault();
     const formData = new FormData(form);
     const data = Object.fromEntries(formData.entries());
-    
-    const res = await fetch('/api/expenses', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data)
-    });
-    
-    if (res.ok) window.location.reload();
+    const btn = form.querySelector('button[type="submit"]') as HTMLButtonElement | null;
+    const restore = (window as any).__setBtnLoading?.(btn, 'Saving...');
+
+    try {
+      const res = await fetch('/api/expenses', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data)
+      });
+      const result = await res.json().catch(() => ({}));
+      if (res.ok && result.success !== false) {
+        (window as any).__startNavProgress?.();
+        window.location.reload();
+      } else {
+        restore?.();
+        alert(result.message || 'Failed to save expense.');
+      }
+    } catch {
+      restore?.();
+      alert('Network error while saving expense.');
+    }
   });
 
   document.getElementById('expDelBtn')?.addEventListener('click', async () => {
     if (!confirm('Delete this expense?')) return;
     const id = (document.getElementById('expId') as HTMLInputElement).value;
-    const res = await fetch('/api/expenses', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'delete', id })
-    });
-    if (res.ok) window.location.reload();
+    const btn = document.getElementById('expDelBtn') as HTMLButtonElement | null;
+    const restore = (window as any).__setBtnLoading?.(btn, '...');
+    try {
+      const res = await fetch('/api/expenses', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'delete', id })
+      });
+      const result = await res.json().catch(() => ({}));
+      if (res.ok && result.success !== false) {
+        (window as any).__startNavProgress?.();
+        window.location.reload();
+      } else {
+        restore?.();
+        alert(result.message || 'Failed to delete expense.');
+      }
+    } catch {
+      restore?.();
+      alert('Network error while deleting expense.');
+    }
   });
 
   modal?.addEventListener('click', (e) => {

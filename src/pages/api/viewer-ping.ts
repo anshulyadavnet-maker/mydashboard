@@ -19,6 +19,7 @@ export const POST: APIRoute = async (context) => {
 
     return new Response(JSON.stringify({ success: true }));
   } catch (err: any) {
-    return new Response(JSON.stringify({ success: false, message: err.message }), { status: 500 });
+    console.error('Viewer ping error:', err);
+    return new Response(JSON.stringify({ success: false, message: 'Unable to record activity.' }), { status: 500 });
   }
 };

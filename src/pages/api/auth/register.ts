@@ -1,38 +1,77 @@
 import type { APIRoute } from 'astro';
 import { getDB, getUserByEmail, createUser } from '../../../lib/db';
-import { hashPassword, createToken, createCookieHeader } from '../../../lib/auth';
+import { hashPassword, createToken, createCookieHeader, isHttpsRequest } from '../../../lib/auth';
+import {
+  parseJsonBody,
+  jsonResponse,
+  getClientIp,
+  checkAndIncrementRateLimit,
+} from '../../../lib/security';
 
 export const POST: APIRoute = async (context) => {
-  const { request, locals } = context;
+  const { request } = context;
   try {
-    const { email, password, name } = await request.json();
+    const body = await parseJsonBody<{ email?: string; password?: string; name?: string }>(request);
+    if (!body) {
+      return jsonResponse({ success: false, message: 'Invalid request payload.' }, 400);
+    }
+
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+    const name = typeof body.name === 'string' ? body.name.trim().slice(0, 100) : '';
+
     if (!email || !password) {
-      return new Response(JSON.stringify({ success: false, message: 'Email and password are required.' }), { status: 400 });
+      return jsonResponse({ success: false, message: 'Email and password are required.' }, 400);
     }
-    if (password.length < 6) {
-      return new Response(JSON.stringify({ success: false, message: 'Password must be at least 6 characters.' }), { status: 400 });
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+      return jsonResponse({ success: false, message: 'Please enter a valid email address.' }, 400);
     }
+    if (password.length < 8) {
+      return jsonResponse({ success: false, message: 'Password must be at least 8 characters.' }, 400);
+    }
+
     const db = getDB(context);
+    const ip = getClientIp(request);
+
+    const ipLimit = await checkAndIncrementRateLimit(db, `register:ip:${ip}`, 5, 3600);
+    if (!ipLimit.allowed) {
+      return jsonResponse(
+        { success: false, message: 'Too many registration attempts. Please try again later.' },
+        429,
+        { 'Retry-After': String(ipLimit.retryAfter) }
+      );
+    }
+
     const existing = await getUserByEmail(db, email);
     if (existing) {
-      return new Response(JSON.stringify({ success: false, message: 'An account with this email already exists.' }), { status: 409 });
+      // Generic message to prevent email enumeration
+      return jsonResponse(
+        {
+          success: false,
+          message: 'Unable to complete registration with these details. Please sign in if you already have an account.',
+        },
+        400
+      );
     }
+
     const passwordHash = await hashPassword(password);
-    const userId = await createUser(db, email, passwordHash, name || '');
+    const userId = await createUser(db, email, passwordHash, name);
     if (!userId) {
-      return new Response(JSON.stringify({ success: false, message: 'Failed to create account.' }), { status: 500 });
+      return jsonResponse({ success: false, message: 'Failed to create account.' }, 500);
     }
-    const token = await createToken({
-      userId: userId as number,
-      email,
-      name: name || '',
-    });
-    const cookie = createCookieHeader(token);
-    return new Response(JSON.stringify({ success: true }), {
-      status: 201,
-      headers: { 'Set-Cookie': cookie, 'Content-Type': 'application/json' },
-    });
-  } catch (err: any) {
-    return new Response(JSON.stringify({ success: false, message: 'Server error: ' + err.message }), { status: 500 });
+
+    const token = await createToken(
+      {
+        userId: userId as number,
+        email,
+        name,
+      },
+      context
+    );
+    const cookie = createCookieHeader(token, undefined, isHttpsRequest(context));
+    return jsonResponse({ success: true }, 201, { 'Set-Cookie': cookie });
+  } catch (err) {
+    console.error('Register error:', err);
+    return jsonResponse({ success: false, message: 'Unable to create account right now. Please try again.' }, 500);
   }
 };

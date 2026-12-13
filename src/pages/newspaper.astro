@@ -3,9 +3,9 @@ import Layout from '../components/Layout.astro';
 import { getDB } from '../lib/db';
 import {
   getNewspaperAccounts,
-  getNewspaperEntries,
-  getNewspaperPaymentHistory,
-  recordToolUsage
+  getNewspaperEntriesForMonth,
+  getNewspaperPaymentHistoryForMonth,
+  recordToolUsageBackground
 } from '../lib/db';
 import { daysInMonth } from '../lib/milk';
 import { buildNewspaperMatrixRow, detectNewspaperMissingDates, isSunday } from '../lib/newspaper';
@@ -25,8 +25,8 @@ let pendingCatchups: any[] = [];
 if (isLoggedIn) {
   const db = getDB(Astro);
   
-  // Record tool usage
-  await recordToolUsage(db, user.userId, 'newspaper');
+  // Record tool usage in background without blocking page render
+  recordToolUsageBackground(Astro, db, user.userId, 'newspaper');
 
   const url = new URL(Astro.request.url);
   const mParam = url.searchParams.get('m');
@@ -43,14 +43,35 @@ if (isLoggedIn) {
   const monthNamesList = ['January','February','March','April','May','June','July','August','September','October','November','December'];
   monthName = monthNamesList[month - 1];
 
-  accounts = await getNewspaperAccounts(db, user.userId);
+  const [accRes, allMonthEntries, monthPayments] = await Promise.all([
+    getNewspaperAccounts(db, user.userId),
+    getNewspaperEntriesForMonth(db, user.userId, year, month),
+    getNewspaperPaymentHistoryForMonth(db, user.userId, year, month)
+  ]);
+
+  accounts = accRes;
+  allPayments = monthPayments;
+
+  const entriesByAccount = new Map<number, any[]>();
+  for (const entry of allMonthEntries as any[]) {
+    const aid = Number(entry.account_id);
+    let list = entriesByAccount.get(aid);
+    if (!list) {
+      list = [];
+      entriesByAccount.set(aid, list);
+    }
+    list.push(entry);
+  }
+
+  const paymentTotalByAccount = new Map<number, number>();
+  for (const pay of allPayments as any[]) {
+    const aid = Number(pay.account_id);
+    paymentTotalByAccount.set(aid, (paymentTotalByAccount.get(aid) || 0) + (Number(pay.amount) || 0));
+  }
   
   for (const acc of accounts) {
-    const entries = await getNewspaperEntries(db, acc.id, year, month);
-    const payHistory = await getNewspaperPaymentHistory(db, acc.id, year, month);
-    
-    // Sum payments for this month
-    const totalPayments = payHistory.reduce((sum: number, pay: any) => sum + (Number(pay.amount) || 0), 0);
+    const entries = entriesByAccount.get(Number(acc.id)) || [];
+    const totalPayments = paymentTotalByAccount.get(Number(acc.id)) || 0;
     
     const row = buildNewspaperMatrixRow(acc, entries, year, month, totalPayments);
     matrix[acc.id] = row;
@@ -64,18 +85,7 @@ if (isLoggedIn) {
         dates: missing
       });
     }
-    
-    // Add all payments to the month transactions list
-    for (const pay of payHistory) {
-      allPayments.push({
-        ...pay,
-        accountName: acc.name
-      });
-    }
   }
-  
-  // Sort payments by date descending
-  allPayments.sort((a, b) => b.payment_date.localeCompare(a.payment_date));
 } else {
   const now = new Date();
   month = now.getMonth() + 1;
@@ -862,6 +872,9 @@ const newspaperSchema = {
         }
       }
 
+      const btn = form.querySelector('button[type="submit"]') as HTMLButtonElement | null;
+      const restore = (window as any).__setBtnLoading?.(btn, 'Saving...');
+
       try {
         const res = await fetch('/api/newspaper', {
           method: 'POST',
@@ -870,11 +883,14 @@ const newspaperSchema = {
         const data = await res.json();
         if (data.success) {
           (window as any).closeModal(modalId);
+          (window as any).__startNavProgress?.();
           window.location.reload();
         } else {
+          restore?.();
           alert('Error: ' + data.message);
         }
       } catch (err: any) {
+        restore?.();
         alert('Network error: ' + err.message);
       }
     });
@@ -896,6 +912,9 @@ const newspaperSchema = {
       return;
     }
 
+    const btn = document.getElementById('deleteAccBtn') as HTMLButtonElement | null;
+    const restore = (window as any).__setBtnLoading?.(btn, 'Deleting...');
+
     try {
       const res = await fetch('/api/newspaper', {
         method: 'POST',
@@ -905,11 +924,14 @@ const newspaperSchema = {
       const data = await res.json();
       if (data.success) {
         (window as any).closeModal('accountModal');
+        (window as any).__startNavProgress?.();
         window.location.reload();
       } else {
+        restore?.();
         alert('Error deleting subscription: ' + data.message);
       }
     } catch (err: any) {
+      restore?.();
       alert('Delete failed: ' + err.message);
     }
   });
@@ -923,6 +945,8 @@ const newspaperSchema = {
 
       if (!confirm('Remove this payment transaction record?')) return;
 
+      const restore = (window as any).__setBtnLoading?.(btn as HTMLButtonElement, '...');
+
       try {
         const res = await fetch('/api/newspaper', {
           method: 'POST',
@@ -931,11 +955,14 @@ const newspaperSchema = {
         });
         const data = await res.json();
         if (data.success) {
+          (window as any).__startNavProgress?.();
           window.location.reload();
         } else {
+          restore?.();
           alert('Failed to delete payment: ' + data.message);
         }
       } catch (err: any) {
+        restore?.();
         alert('Delete payment network error: ' + err.message);
       }
     });

@@ -1,28 +1,50 @@
 import type { APIRoute } from 'astro';
 import { getDB, createExpense, updateExpense, deleteExpense } from '../../lib/db';
+import { parseJsonBody, jsonResponse } from '../../lib/security';
 
 export const POST: APIRoute = async (context) => {
   const { request, locals } = context;
   const user = (locals as any).user;
-  if (!user) return new Response(JSON.stringify({ success: false, message: 'Unauthorized.' }), { status: 401 });
-  
+  if (!user) return jsonResponse({ success: false, message: 'Unauthorized.' }, 401);
+
+  const data = await parseJsonBody(request);
+  if (!data) return jsonResponse({ success: false, message: 'Invalid request payload.' }, 400);
+
+  const { action, id, amount, category, note, expense_date, date, color } = data;
+  const expenseDate = typeof (expense_date || date) === 'string' ? (expense_date || date).trim() : '';
+  const parsedAmount = parseFloat(String(amount));
+  const safeCategory = typeof category === 'string' ? category.trim() : '';
+  const safeNote = typeof note === 'string' ? note : '';
+  const safeColor = typeof color === 'string' && color ? color : '#ffffff';
+  const expenseId = parseInt(String(id || '0'), 10);
+
   const db = getDB(context);
-  const data = await request.json();
-  const { action, id, amount, category, note, date, color } = data;
-  
+
   try {
     if (action === 'create') {
-      const expenseId = await createExpense(db, user.userId, amount, category, note, date, color);
-      return new Response(JSON.stringify({ success: true, id: expenseId }));
+      if (isNaN(parsedAmount) || parsedAmount < 0 || !safeCategory || !expenseDate) {
+        return jsonResponse({ success: false, message: 'Valid amount, category, and date are required.' }, 400);
+      }
+      const createdId = await createExpense(db, user.userId, parsedAmount, safeCategory, safeNote, expenseDate, safeColor);
+      return jsonResponse({ success: true, id: createdId });
     } else if (action === 'update') {
-      await updateExpense(db, id, user.userId, amount, category, note, date, color);
-      return new Response(JSON.stringify({ success: true }));
+      if (!expenseId || isNaN(parsedAmount) || parsedAmount < 0 || !safeCategory || !expenseDate) {
+        return jsonResponse({ success: false, message: 'ID, valid amount, category, and date are required.' }, 400);
+      }
+      const changes = await updateExpense(db, expenseId, user.userId, parsedAmount, safeCategory, safeNote, expenseDate, safeColor);
+      if (!changes) return jsonResponse({ success: false, message: 'Expense not found.' }, 404);
+      return jsonResponse({ success: true });
     } else if (action === 'delete') {
-      await deleteExpense(db, id, user.userId);
-      return new Response(JSON.stringify({ success: true }));
+      if (!expenseId) {
+        return jsonResponse({ success: false, message: 'Expense ID is required.' }, 400);
+      }
+      const changes = await deleteExpense(db, expenseId, user.userId);
+      if (!changes) return jsonResponse({ success: false, message: 'Expense not found.' }, 404);
+      return jsonResponse({ success: true });
     }
-    return new Response(JSON.stringify({ success: false, message: 'Invalid action' }), { status: 400 });
-  } catch (err: any) {
-    return new Response(JSON.stringify({ success: false, message: err.message }), { status: 500 });
+    return jsonResponse({ success: false, message: 'Invalid action.' }, 400);
+  } catch (err) {
+    console.error('Expenses API error:', err);
+    return jsonResponse({ success: false, message: 'Unable to process expense request.' }, 500);
   }
 };

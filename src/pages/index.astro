@@ -1,6 +1,7 @@
 ---
 import Layout from '../components/Layout.astro';
-import { getDB, getToolUsage } from '../lib/db';
+import { getDB, getToolUsage, getHabits, getHabitLogsForDate } from '../lib/db';
+import { getLocalDateString } from '../lib/milk';
 
 const user = Astro.locals.user;
 let loggedIn = false;
@@ -124,11 +125,11 @@ const TOOLS: Tool[] = [
     id: 'tuition',
     name: 'Tuition Fee Tracker',
     desc: 'Manage multiple classes, student details, monthly fee dues, and track payment receipts.',
-    href: '#tuition',
+    href: '/tuition',
     icon: '🎓',
     color: '#8b5cf6',
     requiresLogin: true,
-    isUpcoming: true,
+    isUpcoming: false,
     defaultOrder: 9,
     features: [
       'Manage list of student accounts, classes, and subjects',
@@ -141,11 +142,11 @@ const TOOLS: Tool[] = [
     id: 'rent',
     name: 'Rent Ledger',
     desc: 'Maintain rent logs, track tenant/landlord agreements, and set due date reminders.',
-    href: '#rent',
+    href: '/rent',
     icon: '🏠',
     color: '#db2777',
     requiresLogin: true,
-    isUpcoming: true,
+    isUpcoming: false,
     defaultOrder: 10,
     features: [
       'Keep records of tenant profiles, monthly rent, and security deposit',
@@ -158,11 +159,11 @@ const TOOLS: Tool[] = [
     id: 'subscriptions',
     name: 'Subscription Tracker',
     desc: 'Track Netflix, Spotify, gym, and SaaS renewals, with renewal alerts and expense sums.',
-    href: '#subscriptions',
+    href: '/subscriptions',
     icon: '💳',
     color: '#c084fc',
     requiresLogin: true,
-    isUpcoming: true,
+    isUpcoming: false,
     defaultOrder: 11,
     features: [
       'List Netflix, Spotify, gym, domain names, and recurring tools',
@@ -175,11 +176,11 @@ const TOOLS: Tool[] = [
     id: 'habits',
     name: 'Habit Tracker',
     desc: 'Build positive habits, track daily streaks, and view monthly consistency grids.',
-    href: '#habits',
+    href: '/habits',
     icon: '⚡',
     color: '#06b6d4',
     requiresLogin: true,
-    isUpcoming: true,
+    isUpcoming: false,
     defaultOrder: 12,
     features: [
       'Create customized daily, weekly, or flexible habits',
@@ -192,35 +193,52 @@ const TOOLS: Tool[] = [
 
 let sortedTools = [...TOOLS];
 
-// Fetch system analytics
+// Fetch system analytics & user tool usage in parallel
 let userCount = 0;
 let todayViewerCount = 0;
-
-try {
-  const db = getDB(Astro);
-  
-  // 1. Fetch user count
-  const uCountRes = await db.prepare('SELECT COUNT(*) as count FROM users').first();
-  userCount = (uCountRes as any)?.count || 0;
-  
-  // 2. Fetch today's viewer count in IST (UTC+5:30)
-  const now = new Date();
-  const istOffset = 5.5 * 60 * 60 * 1000;
-  const istDate = new Date(now.getTime() + istOffset);
-  const dateStr = istDate.toISOString().split('T')[0];
-  
-  const vCountRes = await db.prepare('SELECT viewer_count FROM daily_visitors WHERE visit_date = ?').bind(dateStr).first();
-  todayViewerCount = (vCountRes as any)?.viewer_count || 0;
-} catch (err) {
-  console.error('Error fetching analytics from database:', err);
-}
+let homeHabits: Array<{ id: number; title: string; icon: string; color: string; doneToday: boolean }> = [];
+const todayDateLocal = getLocalDateString();
 
 if (user) {
   loggedIn = true;
   userName = user.name || user.email.split('@')[0];
-  try {
-    const db = getDB(Astro);
-    const usageList = await getToolUsage(db, user.userId) as Array<{tool_id: string, use_count: number}>;
+}
+
+try {
+  const db = getDB(Astro);
+  const now = new Date();
+  const istOffset = 5.5 * 60 * 60 * 1000;
+  const istDate = new Date(now.getTime() + istOffset);
+  const dateStr = istDate.toISOString().split('T')[0];
+
+  const [uCountRes, vCountRes, usageRes, habitsRes, todayLogsRes] = await Promise.all([
+    db.prepare('SELECT COUNT(*) as count FROM users').first(),
+    db.prepare('SELECT viewer_count FROM daily_visitors WHERE visit_date = ?').bind(dateStr).first(),
+    user ? getToolUsage(db, user.userId) : Promise.resolve([]),
+    user ? getHabits(db, user.userId) : Promise.resolve([]),
+    user ? getHabitLogsForDate(db, user.userId, todayDateLocal) : Promise.resolve([]),
+  ]);
+
+  userCount = (uCountRes as any)?.count || 0;
+  todayViewerCount = (vCountRes as any)?.viewer_count || 0;
+
+  if (user) {
+    const doneSet = new Set<number>(
+      (todayLogsRes as any[])
+        .filter(l => l.status === 'done')
+        .map(l => Number(l.habit_id))
+    );
+    homeHabits = (habitsRes as any[])
+      .filter(h => h.active === 1)
+      .slice(0, 8)
+      .map(h => ({
+        id: Number(h.id),
+        title: String(h.title),
+        icon: String(h.icon || '⚡'),
+        color: String(h.color || '#06b6d4'),
+        doneToday: doneSet.has(Number(h.id)),
+      }));
+    const usageList = usageRes as Array<{tool_id: string, use_count: number}>;
     const usageMap = new Map<string, number>();
     usageList.forEach(item => {
       usageMap.set(item.tool_id, item.use_count);
@@ -240,9 +258,9 @@ if (user) {
         return a.defaultOrder - b.defaultOrder;
       }
     });
-  } catch (err) {
-    console.error('Error fetching tool usage from database:', err);
   }
+} catch (err) {
+  console.error('Error fetching dashboard data from database:', err);
 }
 
 const homeSchema = {
@@ -313,6 +331,32 @@ const homeSchema = {
         <input type="text" id="toolSearch" class="form-control" placeholder="🔍 Search for available tools (e.g. milk, notes, age, calculator...)" autofocus>
       </div>
     </div>
+
+    {loggedIn && homeHabits.length > 0 && (
+      <div class="glass-card mb-6 p-3" id="homeHabitsStrip">
+        <div class="flex-between mb-2 flex-wrap gap-2">
+          <span class="text-xs font-bold" style="color:var(--text-muted); text-transform:uppercase; letter-spacing:0.04em;">
+            ⚡ Today's Habits ({todayDateLocal})
+          </span>
+          <a href="/habits" class="text-xs" style="color:#06b6d4; text-decoration:none; font-weight:600;">View Streaks &amp; Grid →</a>
+        </div>
+        <div class="flex gap-2 flex-wrap">
+          {homeHabits.map(h => (
+            <button
+              type="button"
+              class={`btn btn-sm home-habit-toggle ${h.doneToday ? 'btn-success' : 'btn-secondary'}`}
+              data-habit-id={h.id}
+              data-date={todayDateLocal}
+              data-done={h.doneToday ? '1' : '0'}
+              style={h.doneToday ? '' : `border-color: ${h.color}55;`}
+            >
+              <span>{h.doneToday ? '✓' : '○'}</span>
+              <span>{h.icon} {h.title}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+    )}
 
     <!-- Grid Header -->
     <div class="flex-between mb-4">
@@ -885,5 +929,33 @@ const homeSchema = {
       if (btnVoteTool) btnVoteTool.textContent = 'Voted ✓';
       if (voteAlert) voteAlert.style.display = 'block';
     }, 800);
+  });
+
+  // ─── Home Dashboard Quick Habit Toggle ───
+  document.querySelectorAll('.home-habit-toggle').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const b = btn as HTMLButtonElement;
+      const habitId = b.dataset.habitId;
+      const logDate = b.dataset.date;
+      if (!habitId || !logDate) return;
+      b.disabled = true;
+      try {
+        const res = await fetch('/api/habits', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'toggle_log', habit_id: habitId, log_date: logDate, status: 'done' }),
+        });
+        const d = await res.json().catch(() => ({}));
+        if (res.ok && d.success) {
+          const isDone = d.status === 'done';
+          b.dataset.done = isDone ? '1' : '0';
+          b.classList.toggle('btn-success', isDone);
+          b.classList.toggle('btn-secondary', !isDone);
+          const checkSpan = b.querySelector('span');
+          if (checkSpan) checkSpan.textContent = isDone ? '✓' : '○';
+        }
+      } catch {}
+      b.disabled = false;
+    });
   });
 </script>
