@@ -1,6 +1,7 @@
 import type { APIRoute } from 'astro';
 import { getDB } from '../../lib/db';
 import { getLocalDateString } from '../../lib/milk';
+import { jsonResponse } from '../../lib/security';
 import {
   getNewspaperAccountById,
   createNewspaperAccount,
@@ -16,7 +17,7 @@ export const POST: APIRoute = async (context) => {
   const { request, locals } = context;
   const user = (locals as any).user;
   if (!user) {
-    return new Response(JSON.stringify({ success: false, message: 'Unauthorized.' }), { status: 401 });
+    return jsonResponse({ success: false, message: 'Unauthorized.' }, 401);
   }
   const db = getDB(context);
   let formData: FormData;
@@ -25,16 +26,21 @@ export const POST: APIRoute = async (context) => {
     if (contentType.includes('multipart/form-data')) {
       formData = await request.formData();
     } else if (contentType.includes('application/json')) {
-      const json = await request.json();
+      const json = (await request.json()) as Record<string, unknown>;
+      if (!json || typeof json !== 'object' || Array.isArray(json)) {
+        return jsonResponse({ success: false, message: 'Invalid request body.' }, 400);
+      }
       formData = new FormData();
       for (const [key, value] of Object.entries(json)) {
-        formData.append(key, String(value));
+        if (value !== null && value !== undefined) {
+          formData.append(key, String(value));
+        }
       }
     } else {
       formData = await request.formData();
     }
   } catch {
-    return new Response(JSON.stringify({ success: false, message: 'Invalid request body.' }), { status: 400 });
+    return jsonResponse({ success: false, message: 'Invalid request body.' }, 400);
   }
 
   const action = formData.get('action') as string;
@@ -67,6 +73,7 @@ export const POST: APIRoute = async (context) => {
             name, rate_weekday: rateWeekday, rate_sunday: rateSunday,
             active, start_date: startDate, end_date: endDate
           });
+          return jsonResponse({ success: true, id: accountId });
         } else {
           const newAccountId = await createNewspaperAccount(db, user.userId, {
             name, rate_weekday: rateWeekday, rate_sunday: rateSunday,
@@ -83,8 +90,8 @@ export const POST: APIRoute = async (context) => {
               await bulkSetNewspaperStatus(db, newAccountId as number, startDate, fillEndStr, 'delivered', '');
             }
           }
+          return jsonResponse({ success: true, id: newAccountId });
         }
-        return new Response(JSON.stringify({ success: true }));
       }
 
       case 'delete_account': {
@@ -165,8 +172,8 @@ export const POST: APIRoute = async (context) => {
           return new Response(JSON.stringify({ success: false, message: 'Account not found or not yours.' }), { status: 404 });
         }
 
-        await createNewspaperPayment(db, accountId, amount, paymentDate, note);
-        return new Response(JSON.stringify({ success: true }));
+        const paymentId = await createNewspaperPayment(db, accountId, amount, paymentDate, note);
+        return jsonResponse({ success: true, id: paymentId });
       }
 
       case 'delete_payment': {

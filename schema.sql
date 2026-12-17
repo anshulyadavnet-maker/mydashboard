@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS milk_suppliers (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
   created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now')),
   UNIQUE(user_id, name)
 );
 
@@ -44,6 +45,8 @@ CREATE TABLE IF NOT EXISTS milk_accounts (
   start_date TEXT,
   end_date TEXT,
   active INTEGER DEFAULT 1,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now')),
   UNIQUE(user_id, milksupplier_id, category_id, autogen_time, year, month)
 );
 
@@ -54,6 +57,8 @@ CREATE TABLE IF NOT EXISTS milk_entries (
   quantity REAL NOT NULL DEFAULT 0,
   entry_type TEXT DEFAULT 'auto',
   note TEXT DEFAULT NULL,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now')),
   UNIQUE(account_id, entry_date)
 );
 
@@ -63,7 +68,8 @@ CREATE TABLE IF NOT EXISTS milk_payments (
   amount REAL NOT NULL,
   payment_date TEXT NOT NULL,
   note TEXT,
-  created_at TEXT DEFAULT (datetime('now'))
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
 );
 
 -- Notes and Tags
@@ -93,7 +99,8 @@ CREATE TABLE IF NOT EXISTS expenses (
   note TEXT,
   expense_date TEXT NOT NULL,
   color TEXT DEFAULT '#ffffff',
-  created_at TEXT DEFAULT (datetime('now'))
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
 );
 
 -- Passwords
@@ -150,6 +157,7 @@ CREATE TABLE IF NOT EXISTS cylinder_placements (
   name TEXT NOT NULL,
   estimated_days INTEGER NOT NULL DEFAULT 45,
   created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now')),
   UNIQUE(user_id, name)
 );
 
@@ -193,7 +201,8 @@ CREATE TABLE IF NOT EXISTS newspaper_accounts (
   active INTEGER DEFAULT 1,            -- Active subscription status
   start_date TEXT,                     -- Track subscription span
   end_date TEXT,
-  created_at TEXT DEFAULT (datetime('now'))
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
 );
 
 -- Daily Newspaper Delivery Log
@@ -203,6 +212,8 @@ CREATE TABLE IF NOT EXISTS newspaper_entries (
   entry_date TEXT NOT NULL,            -- YYYY-MM-DD
   status TEXT CHECK(status IN ('delivered', 'skipped', 'vacation')) DEFAULT 'delivered',
   note TEXT,                           -- Reason for skips or vacations
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now')),
   UNIQUE(account_id, entry_date)
 );
 
@@ -213,7 +224,8 @@ CREATE TABLE IF NOT EXISTS newspaper_payments (
   amount REAL NOT NULL,
   payment_date TEXT NOT NULL,          -- YYYY-MM-DD
   note TEXT,
-  created_at TEXT DEFAULT (datetime('now'))
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
 );
 
 -- Database Indices for Query Speed
@@ -242,7 +254,8 @@ CREATE TABLE IF NOT EXISTS tuition_students (
   start_date TEXT,
   active INTEGER DEFAULT 1,
   notes TEXT DEFAULT '',
-  created_at TEXT DEFAULT (datetime('now'))
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
 );
 
 CREATE TABLE IF NOT EXISTS tuition_sessions (
@@ -252,7 +265,8 @@ CREATE TABLE IF NOT EXISTS tuition_sessions (
   hours REAL NOT NULL DEFAULT 1,
   status TEXT CHECK(status IN ('attended', 'missed', 'cancelled')) DEFAULT 'attended',
   topic TEXT DEFAULT '',
-  created_at TEXT DEFAULT (datetime('now'))
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
 );
 
 CREATE TABLE IF NOT EXISTS tuition_payments (
@@ -264,7 +278,8 @@ CREATE TABLE IF NOT EXISTS tuition_payments (
   payment_mode TEXT DEFAULT 'UPI',
   receipt_no TEXT DEFAULT '',
   note TEXT DEFAULT '',
-  created_at TEXT DEFAULT (datetime('now'))
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_tuition_students_user ON tuition_students(user_id);
@@ -288,7 +303,8 @@ CREATE TABLE IF NOT EXISTS rent_properties (
   checklist_json TEXT DEFAULT '{}',
   active INTEGER DEFAULT 1,
   notes TEXT DEFAULT '',
-  created_at TEXT DEFAULT (datetime('now'))
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
 );
 
 CREATE TABLE IF NOT EXISTS rent_charges (
@@ -299,7 +315,8 @@ CREATE TABLE IF NOT EXISTS rent_charges (
   title TEXT NOT NULL,
   amount REAL NOT NULL DEFAULT 0,
   charge_date TEXT NOT NULL,
-  created_at TEXT DEFAULT (datetime('now'))
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
 );
 
 CREATE TABLE IF NOT EXISTS rent_payments (
@@ -311,7 +328,8 @@ CREATE TABLE IF NOT EXISTS rent_payments (
   payment_mode TEXT DEFAULT 'UPI',
   receipt_no TEXT DEFAULT '',
   note TEXT DEFAULT '',
-  created_at TEXT DEFAULT (datetime('now'))
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_rent_properties_user ON rent_properties(user_id);
@@ -333,7 +351,8 @@ CREATE TABLE IF NOT EXISTS subscriptions (
   status TEXT CHECK(status IN ('active', 'paused', 'cancelled')) DEFAULT 'active',
   manage_url TEXT DEFAULT '',
   notes TEXT DEFAULT '',
-  created_at TEXT DEFAULT (datetime('now'))
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
 );
 
 CREATE TABLE IF NOT EXISTS subscription_payments (
@@ -343,7 +362,8 @@ CREATE TABLE IF NOT EXISTS subscription_payments (
   paid_date TEXT NOT NULL,
   payment_method TEXT DEFAULT '',
   note TEXT DEFAULT '',
-  created_at TEXT DEFAULT (datetime('now'))
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_subscriptions_user ON subscriptions(user_id);
@@ -361,7 +381,8 @@ CREATE TABLE IF NOT EXISTS habits (
   reminder_time TEXT DEFAULT '',
   active INTEGER DEFAULT 1,
   notes TEXT DEFAULT '',
-  created_at TEXT DEFAULT (datetime('now'))
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
 );
 
 CREATE TABLE IF NOT EXISTS habit_logs (
@@ -371,6 +392,7 @@ CREATE TABLE IF NOT EXISTS habit_logs (
   status TEXT CHECK(status IN ('done', 'skipped')) DEFAULT 'done',
   note TEXT DEFAULT '',
   created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now')),
   UNIQUE(habit_id, log_date)
 );
 

@@ -1,6 +1,7 @@
 import type { APIRoute } from 'astro';
 import { getDB } from '../../lib/db';
 import { getLocalDateString } from '../../lib/milk';
+import { jsonResponse } from '../../lib/security';
 import {
   createSupplier, deleteSupplier, getSupplierByName,
   createAccount, updateAccount, deleteAccount, checkAccountExists,
@@ -13,7 +14,7 @@ export const POST: APIRoute = async (context) => {
   const { request, locals } = context;
   const user = (locals as any).user;
   if (!user) {
-    return new Response(JSON.stringify({ success: false, message: 'Unauthorized.' }), { status: 401 });
+    return jsonResponse({ success: false, message: 'Unauthorized.' }, 401);
   }
   const db = getDB(context);
   let formData: FormData;
@@ -22,16 +23,21 @@ export const POST: APIRoute = async (context) => {
     if (contentType.includes('multipart/form-data')) {
       formData = await request.formData();
     } else if (contentType.includes('application/json')) {
-      const json = await request.json();
+      const json = (await request.json()) as Record<string, unknown>;
+      if (!json || typeof json !== 'object' || Array.isArray(json)) {
+        return jsonResponse({ success: false, message: 'Invalid request body.' }, 400);
+      }
       formData = new FormData();
       for (const [key, value] of Object.entries(json)) {
-        formData.append(key, String(value));
+        if (value !== null && value !== undefined) {
+          formData.append(key, String(value));
+        }
       }
     } else {
       formData = await request.formData();
     }
   } catch {
-    return new Response(JSON.stringify({ success: false, message: 'Invalid request body.' }), { status: 400 });
+    return jsonResponse({ success: false, message: 'Invalid request body.' }, 400);
   }
 
   const action = formData.get('action') as string;
@@ -72,18 +78,27 @@ export const POST: APIRoute = async (context) => {
           return new Response(JSON.stringify({ success: false, message: 'Please select or create a supplier.' }), { status: 400 });
         }
         if (accountId > 0) {
+          const existingAcc = await getAccountById(db, accountId, user.userId) as any;
+          if (!existingAcc) {
+            return jsonResponse({ success: false, message: 'Account not found.' }, 404);
+          }
+          const dup = await checkAccountExists(db, user.userId, effectiveSupplierId, categoryId, autogenTime, Number(existingAcc.year), Number(existingAcc.month)) as any;
+          if (dup && Number(dup.id) !== accountId) {
+            return jsonResponse({ success: false, message: 'Another supply with this supplier, category, and time already exists for this month.' }, 409);
+          }
           const updated = await updateAccount(db, accountId, user.userId, {
             supplierId: effectiveSupplierId, categoryId, rate,
             autogenQuantity, autogenDaily, autogenTime,
             startDate, endDate, active,
           });
           if (!updated) {
-            return new Response(JSON.stringify({ success: false, message: 'Account not found.' }), { status: 404 });
+            return jsonResponse({ success: false, message: 'Account not found.' }, 404);
           }
+          return jsonResponse({ success: true, id: accountId });
         } else {
           const exists = await checkAccountExists(db, user.userId, effectiveSupplierId, categoryId, autogenTime, year, month);
           if (exists) {
-            return new Response(JSON.stringify({ success: false, message: 'This supplier+category+time combination already exists for this month.' }), { status: 409 });
+            return jsonResponse({ success: false, message: 'This supplier+category+time combination already exists for this month.' }, 409);
           }
           const newAccountId = await createAccount(db, {
             userId: user.userId, supplierId: effectiveSupplierId,
@@ -94,8 +109,8 @@ export const POST: APIRoute = async (context) => {
           if (newAccountId && autogenQuantity > 0) {
             await bulkAutofill(db, newAccountId as number, autogenQuantity, autogenTime, startDate, endDate, year, month);
           }
+          return jsonResponse({ success: true, id: newAccountId });
         }
-        return new Response(JSON.stringify({ success: true }));
       }
       case 'delete_account': {
         const accountId = parseInt(formData.get('account_id') as string) || 0;
@@ -145,8 +160,8 @@ export const POST: APIRoute = async (context) => {
         if (!accountId || amount <= 0) return new Response(JSON.stringify({ success: false, message: 'Account and valid amount required.' }), { status: 400 });
         const acc = await getAccountById(db, accountId, user.userId);
         if (!acc) return new Response(JSON.stringify({ success: false, message: 'Account not found.' }), { status: 404 });
-        await createPayment(db, accountId, amount, paymentDate, note);
-        return new Response(JSON.stringify({ success: true }));
+        const paymentId = await createPayment(db, accountId, amount, paymentDate, note);
+        return jsonResponse({ success: true, id: paymentId });
       }
       case 'edit_payment': {
         const paymentId = parseInt(formData.get('payment_id') as string) || 0;

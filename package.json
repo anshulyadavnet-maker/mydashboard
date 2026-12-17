@@ -10,6 +10,7 @@
     "start": "npm run dev",
     "build": "astro build",
     "preview": "astro preview",
+    "test": "node --experimental-strip-types --test tests/sync.test.mjs",
     "db:setup": "wrangler d1 execute milk-hissab-db --file=schema.sql",
     "db:setup:local": "wrangler d1 execute milk-hissab-db --file=schema.sql --local",
     "deploy": "astro build && wrangler pages deploy dist"

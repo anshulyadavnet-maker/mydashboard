@@ -502,8 +502,10 @@ export async function updatePlacement(db: D1Database, id: number, userId: number
 }
 
 export async function deletePlacement(db: D1Database, id: number, userId: number) {
-  // Unset placement_id for cylinders pointing to it
-  await db.prepare('UPDATE cylinders SET placement_id = NULL WHERE placement_id = ? AND user_id = ?').bind(id, userId).run();
+  // Unset placement_id for cylinders pointing to it and bump updated_at
+  await db.prepare(
+    'UPDATE cylinders SET placement_id = NULL, updated_at = datetime(\'now\') WHERE placement_id = ? AND user_id = ?'
+  ).bind(id, userId).run();
   const result = await db.prepare(
     'DELETE FROM cylinder_placements WHERE id = ? AND user_id = ?'
   ).bind(id, userId).run();
@@ -555,7 +557,7 @@ export async function updateCylinder(db: D1Database, id: number, userId: number,
 export async function connectCylinder(db: D1Database, id: number, placementId: number, userId: number, connectDate: string) {
   // 1. Find if there's any active cylinder on this placement, set it to empty
   await db.prepare(`
-    UPDATE cylinders SET status = 'empty', empty_date = ? 
+    UPDATE cylinders SET status = 'empty', empty_date = ?, updated_at = datetime('now')
     WHERE user_id = ? AND placement_id = ? AND status = 'active'
   `).bind(connectDate, userId, placementId).run();
 

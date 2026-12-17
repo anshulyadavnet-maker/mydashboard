@@ -72,12 +72,22 @@ if (isLoggedIn) {
   categoriesList = categoriesRes;
   paymentHistoryList = paymentHistoryRes;
 
-  // Carry forward active accounts from previous month if missing
-  const existingAccountKeys = new Set(
-    (accounts as any[]).map(a => `${a.milksupplier_id}:${a.category_id}:${a.autogen_time}`)
-  );
+  // Carry forward active accounts from previous month only when the current month
+  // does not already have a matching supplier slot (prevents re-creating duplicates
+  // if the user edited the delivery time, category, or rate in the current month).
+  const existingCountBySupplier = new Map<number, number>();
+  for (const a of accounts as any[]) {
+    const sid = Number(a.milksupplier_id);
+    existingCountBySupplier.set(sid, (existingCountBySupplier.get(sid) || 0) + 1);
+  }
+  const seenPrevBySupplier = new Map<number, number>();
   const missingCarryForwards = getCarryForwardData(prevAccountRows.results, year, month)
-    .filter(cf => !existingAccountKeys.has(`${cf.supplierId}:${cf.categoryId}:${cf.autogenTime}`));
+    .filter(cf => {
+      const sid = Number(cf.supplierId);
+      const nthPrev = (seenPrevBySupplier.get(sid) || 0) + 1;
+      seenPrevBySupplier.set(sid, nthPrev);
+      return (existingCountBySupplier.get(sid) || 0) < nthPrev;
+    });
 
   if (missingCarryForwards.length > 0) {
     const cfStmts = missingCarryForwards.map(cf =>
@@ -300,9 +310,10 @@ const daysArray = Array.from({ length: 31 }, (_, i) => i + 1);
                         <span style={acc.active ? "color:#10b981;" : "color:#ef4444;"}>{acc.milksupplier_name}</span>
                         <span style="font-size:0.8rem; margin-left:4px;">✏️</span>
                       </div>
-                      <div class="text-muted text-xs flex gap-1" style="align-items:center;margin-top:2px;">
+                      <div class="text-muted text-xs flex gap-1 flex-wrap" style="align-items:center;margin-top:2px;">
                         <span class="badge-sm" style="background:var(--bg-base);opacity:0.8;">{acc.category_name}</span>
                         <span>₹{Number(acc.rate) % 1 === 0 ? Number(acc.rate).toFixed(0) : Number(acc.rate).toFixed(2)}/L</span>
+                        {acc.autogen_time && <span style="opacity:0.75;">• {acc.autogen_time}</span>}
                       </div>
                     </td>
                     {daysArray.map(d => {
