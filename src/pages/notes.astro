@@ -1,41 +1,13 @@
 ---
 import Layout from '../components/Layout.astro';
 import { getDB, getNotes, recordToolUsageBackground } from '../lib/db';
+import { MONTH_COLORS, getNoteDatePartsIST } from '../lib/noteColors';
 
 const user = Astro.locals.user;
 const isLoggedIn = !!user;
 
 let notes: any[] = [];
 const allTags = new Set<string>();
-const usedColors = new Set<string>();
-
-const COLOR_PRESETS = [
-  { hex: '#6a1b9a', name: 'Purple' },
-  { hex: '#e91e63', name: 'Pink' },
-  { hex: '#4caf50', name: 'Green' },
-  { hex: '#f44336', name: 'Red' },
-  { hex: '#2196f3', name: 'Blue' },
-  { hex: '#ff9800', name: 'Orange' },
-  { hex: '#009688', name: 'Teal' },
-  { hex: '#607d8b', name: 'Slate' },
-];
-
-const LEGACY_COLOR_NAMES: Record<string, string> = {
-  '#ffffff': 'Default / White',
-  '#ff8a80': 'Coral Red',
-  '#ffd180': 'Peach',
-  '#ffff8d': 'Yellow',
-  '#ccff90': 'Light Green',
-  '#a7ffeb': 'Mint',
-  '#80d8ff': 'Sky Blue',
-  '#cfd8dc': 'Cool Grey',
-};
-
-function resolveAccentColor(rawColor: string | null | undefined): string {
-  const c = (rawColor || '').trim().toLowerCase();
-  if (!c || c === '#ffffff') return '#6a1b9a';
-  return rawColor!.trim();
-}
 
 function isLightHex(hex: string): boolean {
   const clean = hex.replace('#', '');
@@ -44,17 +16,6 @@ function isLightHex(hex: string): boolean {
   const g = parseInt(clean.slice(2, 4), 16);
   const b = parseInt(clean.slice(4, 6), 16);
   return (r * 299 + g * 587 + b * 114) / 1000 > 175;
-}
-
-function getBadgeParts(dateStr: string | null | undefined) {
-  const d = dateStr ? new Date(dateStr.includes('T') ? dateStr : dateStr.replace(' ', 'T') + 'Z') : new Date();
-  const safe = isNaN(d.getTime()) ? new Date() : d;
-  const months = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
-  return {
-    month: months[safe.getMonth()],
-    day: String(safe.getDate()).padStart(2, '0'),
-    year: String(safe.getFullYear()),
-  };
 }
 
 if (isLoggedIn) {
@@ -69,18 +30,8 @@ if (isLoggedIn) {
         if (trimmed) allTags.add(trimmed);
       });
     }
-    if (note.color) {
-      usedColors.add(note.color.trim().toLowerCase());
-    }
   });
 }
-
-const filterColorOptions = [
-  ...COLOR_PRESETS,
-  ...[...usedColors]
-    .filter(c => !COLOR_PRESETS.some(p => p.hex.toLowerCase() === c))
-    .map(c => ({ hex: c, name: LEGACY_COLOR_NAMES[c] || c })),
-];
 
 const notesSchema = {
   "@context": "https://schema.org",
@@ -107,7 +58,7 @@ const notesSchema = {
 ---
 <Layout
   title="Online Quick Notes & Diary Notepad | My Dashboard"
-  description="Draft ideas, manage project tags, customize note colors, organize checklists, and find notes instantly with real-time keyword search."
+  description="Draft ideas, manage project tags, organize diary notes with automatic 12-month color coding, and find notes instantly with real-time keyword search."
   keywords="online notepad, quick notes, sticky notes, diary notes, checklists notepad, secure notes, personal notes sync"
   schema={notesSchema}
   accentColor="#8e24aa"
@@ -137,10 +88,10 @@ const notesSchema = {
               <option value={tag}>#{tag}</option>
             ))}
           </select>
-          <select id="colorFilter" class="form-select wd-filter-select">
-            <option value="">All Colors</option>
-            {filterColorOptions.map(c => (
-              <option value={c.hex}>{c.name}</option>
+          <select id="monthFilter" class="form-select wd-filter-select">
+            <option value="">All Months</option>
+            {MONTH_COLORS.map(m => (
+              <option value={m.hex}>{m.name}</option>
             ))}
           </select>
         </div>
@@ -155,9 +106,9 @@ const notesSchema = {
           </div>
         ) : (
           notes.map((note: any) => {
-            const accent = resolveAccentColor(note.color);
+            const badge = getNoteDatePartsIST(note.updated_at || note.created_at);
+            const accent = badge.color;
             const badgeTextColor = isLightHex(accent) ? '#111827' : '#ffffff';
-            const badge = getBadgeParts(note.updated_at || note.created_at);
             const firstLinePreview = (note.content || '').replace(/\s+/g, ' ').trim();
             const tagsList = note.tags
               ? String(note.tags).split(',').map((t: string) => t.trim()).filter(Boolean)
@@ -167,12 +118,12 @@ const notesSchema = {
               <div
                 class="note-card wd-row"
                 data-id={note.id}
-                data-color={(note.color || '#ffffff').toLowerCase()}
+                data-month-color={accent.toLowerCase()}
                 style={`border-left-color: ${accent};`}
               >
                 <div class="wd-date-badge">
                   <div class="wd-date-month" style={`background: ${accent}; color: ${badgeTextColor};`}>
-                    {badge.month}
+                    {badge.monthShort}
                   </div>
                   <div class="wd-date-day">{badge.day}</div>
                   <div class="wd-date-year">{badge.year}</div>
@@ -285,14 +236,7 @@ const notesSchema = {
                     <span class="wd-meta-icon" style="font-size:0.9rem;">🏷️</span>
                     <input type="text" id="noteTags" name="tags" class="wd-tags-input" placeholder="Tags (comma-separated: todo, work)">
                   </div>
-                  <div class="wd-color-dots" id="noteColorDots">
-                    {COLOR_PRESETS.map(c => (
-                      <label class="color-option" title={c.name}>
-                        <input type="radio" name="color" value={c.hex} checked={c.hex === '#6a1b9a'}>
-                        <span class="color-circle" style={`background:${c.hex};`}></span>
-                      </label>
-                    ))}
-                  </div>
+                  <span class="wd-auto-color-note" id="noteAutoMonthBadge">Auto color by month</span>
                 </div>
               </div>
             </div>
@@ -322,9 +266,9 @@ const notesSchema = {
         <h2 class="h4 mb-4 text-accent" style="font-weight: 800;">Key Features of our Notepad Tool</h2>
         <div class="row gap-4" style="grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); display: grid;">
           <div class="highlight-box">
-            <h3 class="h6 fw-bold mb-2">🎨 Customizable Color Accents</h3>
+            <h3 class="h6 fw-bold mb-2">🎨 12 Automatic Month Colors</h3>
             <p class="text-xs text-muted leading-relaxed" style="margin: 0;">
-              Pick color themes for your notes to highlight priority tasks and categorize entries visually.
+              Every note automatically gets its month's color (January–December) so your diary timeline stays clean and color-coded with zero manual selection.
             </p>
           </div>
           <div class="highlight-box">
@@ -371,19 +315,22 @@ const notesSchema = {
 </Layout>
 
 <script>
+  import { getNoteDatePartsIST } from '../lib/noteColors';
+
   const modal = document.getElementById('noteModal');
   const form = document.getElementById('noteForm') as HTMLFormElement | null;
   const addFabBtn = document.getElementById('addNoteBtn');
   const addTopBtn = document.getElementById('addNoteBtnTop');
   const searchInput = document.getElementById('noteSearch') as HTMLInputElement | null;
   const tagFilter = document.getElementById('tagFilter') as HTMLSelectElement | null;
-  const colorFilter = document.getElementById('colorFilter') as HTMLSelectElement | null;
+  const monthFilter = document.getElementById('monthFilter') as HTMLSelectElement | null;
   const searchBarPanel = document.getElementById('searchBarPanel');
   const toggleSearchBtn = document.getElementById('toggleSearchBtn');
 
   const readView = document.getElementById('noteReadView') as HTMLElement | null;
   const readFrame = document.getElementById('noteReadFrame') as HTMLElement | null;
   const editFrame = document.getElementById('noteEditFrame') as HTMLElement | null;
+  const autoMonthBadge = document.getElementById('noteAutoMonthBadge') as HTMLElement | null;
 
   const notesMap = new Map<string, any>();
   const notesJsonEl = document.getElementById('notesDataJson');
@@ -399,18 +346,13 @@ const notesSchema = {
   let activeNoteId: string | null = null;
   let openedFromReadView = false;
 
-  function resolveAccent(rawColor: string | null | undefined): string {
-    const c = (rawColor || '').trim().toLowerCase();
-    if (!c || c === '#ffffff') return '#6a1b9a';
-    return rawColor!.trim();
-  }
-
   function formatFullDate(dateStr?: string | null): string {
     const d = dateStr
       ? new Date(dateStr.includes('T') ? dateStr : dateStr.replace(' ', 'T') + 'Z')
       : new Date();
     const safe = isNaN(d.getTime()) ? new Date() : d;
     return safe.toLocaleDateString('en-US', {
+      timeZone: 'Asia/Kolkata',
       weekday: 'long',
       year: 'numeric',
       month: 'long',
@@ -436,8 +378,8 @@ const notesSchema = {
     activeNoteId = id;
     openedFromReadView = false;
 
-    const accent = resolveAccent(note.color);
-    if (readFrame) readFrame.style.background = accent;
+    const parts = getNoteDatePartsIST(note.updated_at || note.created_at);
+    if (readFrame) readFrame.style.background = parts.color;
 
     const readDateEl = document.getElementById('noteReadDate');
     if (readDateEl) readDateEl.textContent = formatFullDate(note.updated_at || note.created_at);
@@ -468,8 +410,13 @@ const notesSchema = {
     showModal();
   }
 
-  function setFormFrameColor(hex: string) {
-    if (editFrame) editFrame.style.background = resolveAccent(hex);
+  function applyAutoMonthTheme(dateStr?: string | null) {
+    const parts = getNoteDatePartsIST(dateStr);
+    if (editFrame) editFrame.style.background = parts.color;
+    if (autoMonthBadge) {
+      autoMonthBadge.textContent = `${parts.monthShort} color (auto)`;
+      autoMonthBadge.style.borderLeftColor = parts.color;
+    }
   }
 
   function openEditView(note?: any, fromRead: boolean = false) {
@@ -477,13 +424,10 @@ const notesSchema = {
     form.reset();
     openedFromReadView = fromRead;
 
-    // Remove any temporary legacy color radio added from an older edit
-    form.querySelectorAll('.legacy-color-opt').forEach(el => el.remove());
-
     if (note) {
       activeNoteId = String(note.id);
-      const rawColor = (note.color || '#6a1b9a').trim();
-      setFormFrameColor(rawColor);
+      const editDate = note.updated_at || note.created_at;
+      applyAutoMonthTheme(editDate);
 
       document.getElementById('noteModalTitle')!.textContent = 'Edit note';
       (document.getElementById('noteAction') as HTMLInputElement).value = 'update';
@@ -493,36 +437,12 @@ const notesSchema = {
       (document.getElementById('noteTags') as HTMLInputElement).value = note.tags || '';
 
       const editDateEl = document.getElementById('noteEditDate');
-      if (editDateEl) editDateEl.textContent = formatFullDate(note.updated_at || note.created_at);
-
-      let radio = form.querySelector(`input[name="color"][value="${rawColor}"]`) as HTMLInputElement | null;
-      if (!radio) {
-        // Preserve legacy pastel color when editing an existing note
-        const dotsContainer = document.getElementById('noteColorDots');
-        if (dotsContainer) {
-          const label = document.createElement('label');
-          label.className = 'color-option legacy-color-opt';
-          label.title = 'Current Color';
-          const input = document.createElement('input');
-          input.type = 'radio';
-          input.name = 'color';
-          input.value = rawColor;
-          input.checked = true;
-          const span = document.createElement('span');
-          span.className = 'color-circle';
-          span.style.background = rawColor;
-          label.appendChild(input);
-          label.appendChild(span);
-          dotsContainer.appendChild(label);
-          radio = input;
-        }
-      }
-      if (radio) radio.checked = true;
+      if (editDateEl) editDateEl.textContent = formatFullDate(editDate);
 
       document.getElementById('noteDelBtn')!.style.display = 'inline-flex';
     } else {
       activeNoteId = null;
-      setFormFrameColor('#6a1b9a');
+      applyAutoMonthTheme();
       document.getElementById('noteModalTitle')!.textContent = 'Write note';
       (document.getElementById('noteAction') as HTMLInputElement).value = 'create';
       (document.getElementById('noteId') as HTMLInputElement).value = '';
@@ -536,14 +456,6 @@ const notesSchema = {
     form.style.display = 'flex';
     showModal();
   }
-
-  // Live preview of outer frame color when picking a color dot
-  form?.addEventListener('change', (e) => {
-    const target = e.target as HTMLInputElement;
-    if (target?.name === 'color') {
-      setFormFrameColor(target.value);
-    }
-  });
 
   toggleSearchBtn?.addEventListener('click', () => {
     if (!searchBarPanel) return;
@@ -656,7 +568,7 @@ const notesSchema = {
   function filterNotes() {
     const query = (searchInput?.value || '').toLowerCase();
     const tag = (tagFilter?.value || '').toLowerCase();
-    const color = (colorFilter?.value || '').toLowerCase();
+    const monthColor = (monthFilter?.value || '').toLowerCase();
 
     document.querySelectorAll('.note-card').forEach(card => {
       const c = card as HTMLElement;
@@ -664,19 +576,19 @@ const notesSchema = {
       const title = (note?.title || '').toLowerCase();
       const content = (note?.content || '').toLowerCase();
       const tags = (note?.tags || '').toLowerCase();
-      const cardColor = (note?.color || c.dataset.color || '').toLowerCase();
+      const cardMonthColor = (c.dataset.monthColor || '').toLowerCase();
 
       const matchesSearch = title.includes(query) || content.includes(query) || tags.includes(query);
       const matchesTag = tag === '' || tags.split(',').map((t: string) => t.trim()).includes(tag);
-      const matchesColor = color === '' || cardColor === color;
+      const matchesMonth = monthColor === '' || cardMonthColor === monthColor;
 
-      c.style.display = (matchesSearch && matchesTag && matchesColor) ? 'flex' : 'none';
+      c.style.display = (matchesSearch && matchesTag && matchesMonth) ? 'flex' : 'none';
     });
   }
 
   searchInput?.addEventListener('input', filterNotes);
   tagFilter?.addEventListener('change', filterNotes);
-  colorFilter?.addEventListener('change', filterNotes);
+  monthFilter?.addEventListener('change', filterNotes);
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && modal?.style.display === 'flex') {
@@ -1107,37 +1019,15 @@ const notesSchema = {
     font-size: 0.82rem;
     width: 100%;
   }
-  .wd-color-dots {
-    display: flex;
-    gap: 0.4rem;
-    align-items: center;
-  }
-  .color-option {
-    cursor: pointer;
-    position: relative;
-    display: inline-flex;
-  }
-  .color-option input {
-    position: absolute;
-    opacity: 0;
-    pointer-events: none;
-  }
-  .color-circle {
-    display: block;
-    width: 22px;
-    height: 22px;
-    border-radius: 50%;
-    border: 2px solid transparent;
-    transition: transform 0.15s, border-color 0.15s;
-  }
-  .color-option input:checked + .color-circle {
-    border-color: #111827;
-    box-shadow: 0 0 0 2px #ffffff;
-    transform: scale(1.15);
-  }
-  :global([data-theme="dark"]) .color-option input:checked + .color-circle {
-    border-color: #ffffff;
-    box-shadow: 0 0 0 2px #171923;
+  .wd-auto-color-note {
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    padding: 0.2rem 0.55rem;
+    border-radius: 999px;
+    border-left: 4px solid #3949ab;
+    background: rgba(148, 163, 184, 0.14);
+    white-space: nowrap;
   }
 
   @media (max-width: 768px) {

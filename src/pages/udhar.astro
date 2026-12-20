@@ -1,0 +1,1040 @@
+---
+import Layout from '../components/Layout.astro';
+import {
+  getDB,
+  getUdharEntries,
+  getUdharPayments,
+  getEmiLoans,
+  getEmiPayments,
+  recordToolUsageBackground,
+} from '../lib/db';
+import { getLocalDateString } from '../lib/milk';
+
+const user = Astro.locals.user;
+const isLoggedIn = !!user;
+const todayLocal = getLocalDateString();
+const todayDay = parseInt(todayLocal.slice(8, 10), 10) || 1;
+
+function formatDateDisplay(dStr: string | null | undefined): string {
+  if (!dStr) return '-';
+  const dt = new Date(`${dStr}T00:00:00Z`);
+  if (isNaN(dt.getTime())) return '-';
+  return dt.toLocaleDateString('en-IN', {
+    timeZone: 'UTC',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+function getDaysUntilDueDay(dueDay: number, curDay: number): number {
+  if (dueDay >= curDay) return dueDay - curDay;
+  return 30 - curDay + dueDay;
+}
+
+interface UdharRow {
+  entry: any;
+  totalPaid: number;
+  remaining: number;
+  progressPct: number;
+  dueLabel: string;
+  dueUrgency: 'overdue' | 'soon' | 'ok' | 'settled' | 'none';
+}
+
+interface EmiRow {
+  loan: any;
+  remainingMonths: number;
+  remainingPayable: number;
+  progressPct: number;
+  daysToDue: number;
+  dueSoon: boolean;
+}
+
+let udharEntries: any[] = [];
+let udharPayments: any[] = [];
+let emiLoans: any[] = [];
+let emiPayments: any[] = [];
+let udharRows: UdharRow[] = [];
+let emiRows: EmiRow[] = [];
+
+let summary = {
+  toReceive: 0,
+  toPay: 0,
+  netBalance: 0,
+  monthlyEmiTotal: 0,
+  activeEmiCount: 0,
+  openUdharCount: 0,
+};
+
+if (isLoggedIn) {
+  const db = getDB(Astro);
+  recordToolUsageBackground(Astro, db, user.userId, 'udhar');
+
+  const [uEntries, uPays, loans, lPays] = await Promise.all([
+    getUdharEntries(db, user.userId),
+    getUdharPayments(db, user.userId),
+    getEmiLoans(db, user.userId),
+    getEmiPayments(db, user.userId),
+  ]);
+
+  udharEntries = uEntries as any[];
+  udharPayments = uPays as any[];
+  emiLoans = loans as any[];
+  emiPayments = lPays as any[];
+
+  const paidByEntry = new Map<number, number>();
+  for (const p of udharPayments) {
+    const eid = Number(p.entry_id);
+    paidByEntry.set(eid, (paidByEntry.get(eid) || 0) + (Number(p.amount) || 0));
+  }
+
+  const todayMs = new Date(`${todayLocal}T00:00:00Z`).getTime();
+
+  for (const entry of udharEntries) {
+    const principal = Number(entry.principal) || 0;
+    const totalPaid = paidByEntry.get(Number(entry.id)) || 0;
+    const remaining = Math.max(0, principal - totalPaid);
+    const progressPct = principal > 0 ? Math.min(100, Math.round((totalPaid / principal) * 100)) : 0;
+
+    let dueLabel = '';
+    let dueUrgency: UdharRow['dueUrgency'] = 'none';
+
+    if (entry.status === 'settled') {
+      dueUrgency = 'settled';
+      dueLabel = 'SETTLED';
+    } else {
+      summary.openUdharCount += 1;
+      if (entry.direction === 'lent') summary.toReceive += remaining;
+      else summary.toPay += remaining;
+
+      if (entry.due_date) {
+        const endMs = new Date(`${entry.due_date}T00:00:00Z`).getTime();
+        if (!isNaN(endMs)) {
+          const dLeft = Math.ceil((endMs - todayMs) / (1000 * 60 * 60 * 24));
+          if (dLeft < 0) {
+            dueUrgency = 'overdue';
+            dueLabel = `OVERDUE ${Math.abs(dLeft)}d`;
+          } else if (dLeft === 0) {
+            dueUrgency = 'overdue';
+            dueLabel = 'DUE TODAY';
+          } else if (dLeft <= 7) {
+            dueUrgency = 'soon';
+            dueLabel = `IN ${dLeft}d`;
+          } else {
+            dueUrgency = 'ok';
+            dueLabel = `IN ${dLeft}d`;
+          }
+        }
+      }
+    }
+
+    udharRows.push({ entry, totalPaid, remaining, progressPct, dueLabel, dueUrgency });
+  }
+
+  summary.netBalance = summary.toReceive - summary.toPay;
+
+  for (const loan of emiLoans) {
+    const totalMonths = Math.max(1, Number(loan.total_months) || 1);
+    const paidMonths = Math.min(totalMonths, Math.max(0, Number(loan.paid_months) || 0));
+    const remainingMonths = Math.max(0, totalMonths - paidMonths);
+    const emiAmt = Number(loan.emi_amount) || 0;
+    const remainingPayable = remainingMonths * emiAmt;
+    const progressPct = Math.min(100, Math.round((paidMonths / totalMonths) * 100));
+    const dueDay = Number(loan.due_day) || 5;
+    const daysToDue = getDaysUntilDueDay(dueDay, todayDay);
+    const dueSoon = loan.active === 1 && remainingMonths > 0 && daysToDue <= 7;
+
+    if (loan.active === 1 && remainingMonths > 0) {
+      summary.activeEmiCount += 1;
+      summary.monthlyEmiTotal += emiAmt;
+    }
+
+    emiRows.push({ loan, remainingMonths, remainingPayable, progressPct, daysToDue, dueSoon });
+  }
+}
+
+const udharSchema = {
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "Can I track both money lent and borrowed?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Yes. Track money you gave (Lena Hai) and money you borrowed (Dena Hai) with partial repayments, automatic settlement, due-date badges, and one-tap WhatsApp reminders."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Can I track loan EMIs alongside Udhar?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Yes. The EMI Tracker tab monitors home, vehicle, personal, and gadget loans with monthly due dates, 1-tap installment logging, and payoff progress bars."
+      }
+    }
+  ]
+};
+---
+<Layout
+  title="Udhar & EMI Tracker | My Dashboard"
+  description="Track personal lending and borrowing (Len-Den / Udhar), partial repayments, WhatsApp reminders, and monthly loan EMIs with payoff progress bars."
+  keywords="udhar ledger, len den tracker, money lent tracker, emi tracker, loan payoff progress, whatsapp payment reminder"
+  schema={udharSchema}
+  accentColor="#14b8a6"
+>
+  {isLoggedIn ? (
+    <main class="container animate-fade-in pb-12">
+      <!-- Header -->
+      <div class="flex-between mb-4 flex-wrap gap-3">
+        <div>
+          <h1 class="h2 mb-1">🤝 Udhar &amp; EMI Tracker</h1>
+          <p class="text-muted text-sm">Track Len-Den (lent/borrowed), repayments, WhatsApp reminders, and monthly loan EMIs.</p>
+        </div>
+        <div class="flex gap-2 flex-wrap">
+          <button type="button" class="btn btn-secondary" id="addEmiBtn">+ Add EMI Loan</button>
+          <button type="button" class="btn btn-primary" id="addUdharBtn">+ Add Udhar Entry</button>
+        </div>
+      </div>
+
+      <!-- Summary Cards -->
+      <div class="grid gap-3 mb-6" style="grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));">
+        <div class="glass-card p-3">
+          <span class="text-xs text-muted block">To Receive (Lena Hai)</span>
+          <strong class="h3 mb-0" style="color: var(--accent-success);">₹{summary.toReceive.toFixed(0)}</strong>
+        </div>
+        <div class="glass-card p-3">
+          <span class="text-xs text-muted block">To Pay (Dena Hai)</span>
+          <strong class="h3 mb-0" style="color: var(--accent-danger);">₹{summary.toPay.toFixed(0)}</strong>
+        </div>
+        <div class="glass-card p-3">
+          <span class="text-xs text-muted block">Net Udhar Balance</span>
+          <strong class="h3 mb-0" style={`color: ${summary.netBalance >= 0 ? 'var(--accent-success)' : 'var(--accent-danger)'};`}>
+            {summary.netBalance >= 0 ? '+' : '-'}₹{Math.abs(summary.netBalance).toFixed(0)}
+          </strong>
+        </div>
+        <div class="glass-card p-3">
+          <span class="text-xs text-muted block">Monthly EMIs ({summary.activeEmiCount})</span>
+          <strong class="h3 mb-0" style="color: var(--accent-primary);">₹{summary.monthlyEmiTotal.toFixed(0)}/mo</strong>
+        </div>
+      </div>
+
+      <!-- Tabs -->
+      <div class="flex gap-2 mb-4 flex-wrap">
+        <button type="button" class="btn btn-sm btn-primary tab-btn" data-tab="udhar">🤝 Udhar / Len-Den ({udharRows.length})</button>
+        <button type="button" class="btn btn-sm btn-secondary tab-btn" data-tab="emi">🏦 EMI Tracker ({emiRows.length})</button>
+      </div>
+
+      <!-- TAB 1: UDHAR / LEN-DEN -->
+      <section id="tab-udhar" class="tab-panel">
+        {udharRows.length > 0 && (
+          <div class="glass-card mb-4 p-3">
+            <div class="flex gap-2 flex-wrap">
+              <input type="text" id="udharSearch" class="form-control flex-1" style="min-width:200px;" placeholder="Search person name, phone, or notes...">
+              <select id="udharFilter" class="form-select" style="width:auto;">
+                <option value="">All Entries</option>
+                <option value="lent">You Gave (Lena Hai)</option>
+                <option value="borrowed">You Took (Dena Hai)</option>
+                <option value="overdue">Overdue Only</option>
+                <option value="settled">Settled</option>
+              </select>
+            </div>
+          </div>
+        )}
+
+        {udharRows.length === 0 ? (
+          <div class="glass-card p-8 text-center mb-6">
+            <div style="font-size:2.5rem;" class="mb-2">🤝</div>
+            <h3 class="h4 mb-1">No Udhar entries yet</h3>
+            <p class="text-muted text-sm mb-4">Record money lent to friends/family or borrowed amounts with partial repayment tracking and WhatsApp reminders.</p>
+            <button type="button" class="btn btn-primary" id="emptyAddUdharBtn">+ Add First Udhar Entry</button>
+          </div>
+        ) : (
+          <div class="grid gap-4 mb-6" style="grid-template-columns: repeat(auto-fill, minmax(315px, 1fr));">
+            {udharRows.map(({ entry, totalPaid, remaining, progressPct, dueLabel, dueUrgency }) => {
+              const isLent = entry.direction === 'lent';
+              const accent = entry.status === 'settled' ? '#64748b' : isLent ? '#10b981' : '#e11d48';
+              const badgeCls =
+                dueUrgency === 'overdue' ? 'badge-overdue' :
+                dueUrgency === 'soon' ? 'badge-soon' :
+                dueUrgency === 'settled' ? 'badge-muted' : 'badge-ok';
+
+              return (
+                <article
+                  class="glass-card p-4 udhar-card flex flex-col justify-between gap-3"
+                  style={`border-top: 4px solid ${accent}; opacity: ${entry.status === 'settled' ? '0.78' : '1'};`}
+                  data-search={`${entry.person_name} ${entry.phone} ${entry.notes}`.toLowerCase()}
+                  data-direction={entry.direction}
+                  data-status={entry.status}
+                  data-overdue={dueUrgency === 'overdue' ? '1' : '0'}
+                >
+                  <div>
+                    <div class="flex-between items-start gap-2 mb-2">
+                      <div>
+                        <div class="text-xs font-semibold mb-1" style={`color:${accent};`}>
+                          {isLent ? '↗ YOU GAVE (LENA HAI)' : '↙ YOU TOOK (DENA HAI)'}
+                        </div>
+                        <h3 class="h4 mb-0">{entry.person_name}</h3>
+                        {entry.phone && <div class="text-xs text-muted">📞 {entry.phone}</div>}
+                      </div>
+                      {dueLabel && <span class={`status-pill ${badgeCls}`}>{dueLabel}</span>}
+                    </div>
+
+                    <div class="grid gap-2 mt-3" style="grid-template-columns: repeat(3, 1fr);">
+                      <div class="metric-box">
+                        <span class="text-xs text-muted block">Total</span>
+                        <strong>₹{Number(entry.principal).toFixed(0)}</strong>
+                      </div>
+                      <div class="metric-box">
+                        <span class="text-xs text-muted block">Paid</span>
+                        <strong>₹{totalPaid.toFixed(0)}</strong>
+                      </div>
+                      <div class="metric-box">
+                        <span class="text-xs text-muted block">Balance</span>
+                        <strong style={`color:${remaining > 0 ? accent : 'var(--accent-success)'};`}>₹{remaining.toFixed(0)}</strong>
+                      </div>
+                    </div>
+
+                    <div class="progress-track mt-3">
+                      <div class="progress-fill" style={`width:${progressPct}%; background:${accent};`}></div>
+                    </div>
+
+                    <div class="text-xs text-muted mt-2 flex-between flex-wrap gap-1">
+                      <span>{progressPct}% settled</span>
+                      {entry.due_date && <span>Due: {formatDateDisplay(entry.due_date)}</span>}
+                    </div>
+
+                    {entry.notes && (
+                      <div class="text-xs text-muted mt-2" style="word-break:break-word;">📝 {entry.notes}</div>
+                    )}
+                  </div>
+
+                  <div class="flex gap-2 flex-wrap pt-2" style="border-top: 1px solid var(--border-color);">
+                    {entry.status === 'open' && remaining > 0 && (
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-success flex-1 quick-pay-udhar-btn"
+                        data-id={entry.id}
+                        data-name={entry.person_name}
+                        data-due={remaining}
+                      >
+                        💵 Repayment
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-secondary wa-remind-btn"
+                      data-id={entry.id}
+                      data-due={remaining}
+                      title="WhatsApp / Copy Reminder"
+                    >
+                      💬
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-secondary toggle-udhar-status-btn"
+                      data-id={entry.id}
+                      data-next-status={entry.status === 'settled' ? 'open' : 'settled'}
+                    >
+                      {entry.status === 'settled' ? '↺ Reopen' : '✓ Settle'}
+                    </button>
+                    <button type="button" class="btn btn-sm btn-secondary edit-udhar-btn" data-id={entry.id}>✏️</button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+
+        {udharPayments.length > 0 && (
+          <div class="glass-card p-4">
+            <h2 class="h4 mb-3">🧾 Recent Udhar Repayments</h2>
+            <div style="overflow-x:auto;">
+              <table class="table w-full text-sm">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Person</th>
+                    <th>Mode</th>
+                    <th>Amount</th>
+                    <th>Note</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {udharPayments.map((p: any) => (
+                    <tr>
+                      <td>{formatDateDisplay(p.payment_date)}</td>
+                      <td><strong>{p.person_name}</strong></td>
+                      <td>{p.payment_mode || '-'}</td>
+                      <td style="font-weight:700; color:var(--accent-success);">₹{Number(p.amount).toFixed(0)}</td>
+                      <td class="text-muted">{p.note || '-'}</td>
+                      <td class="text-right">
+                        <button type="button" class="btn btn-xs btn-danger del-udhar-pay-btn" data-id={p.id}>✕</button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </section>
+
+      <!-- TAB 2: EMI TRACKER -->
+      <section id="tab-emi" class="tab-panel" style="display:none;">
+        {emiRows.length === 0 ? (
+          <div class="glass-card p-8 text-center mb-6">
+            <div style="font-size:2.5rem;" class="mb-2">🏦</div>
+            <h3 class="h4 mb-1">No EMI loans added yet</h3>
+            <p class="text-muted text-sm mb-4">Track home, bike, car, personal, or gadget EMIs with monthly due-day alerts and payoff progress bars.</p>
+            <button type="button" class="btn btn-primary" id="emptyAddEmiBtn">+ Add First EMI Loan</button>
+          </div>
+        ) : (
+          <div class="grid gap-4 mb-6" style="grid-template-columns: repeat(auto-fill, minmax(315px, 1fr));">
+            {emiRows.map(({ loan, remainingMonths, remainingPayable, progressPct, daysToDue, dueSoon }) => {
+              const isCompleted = remainingMonths === 0 || loan.active === 0;
+              return (
+                <article
+                  class="glass-card p-4 emi-card flex flex-col justify-between gap-3"
+                  style={`border-top: 4px solid ${isCompleted ? '#10b981' : '#14b8a6'}; opacity: ${isCompleted ? '0.82' : '1'};`}
+                >
+                  <div>
+                    <div class="flex-between items-start gap-2 mb-2">
+                      <div>
+                        <div class="text-xs text-muted mb-1">{loan.lender || 'Loan / EMI'}</div>
+                        <h3 class="h4 mb-0">{loan.loan_name}</h3>
+                      </div>
+                      <span class={`status-pill ${isCompleted ? 'badge-ok' : dueSoon ? 'badge-soon' : 'badge-active'}`}>
+                        {isCompleted ? 'PAID OFF' : dueSoon ? `DUE IN ${daysToDue}d` : `Due ${loan.due_day}th`}
+                      </span>
+                    </div>
+
+                    <div class="grid gap-2 mt-3" style="grid-template-columns: repeat(3, 1fr);">
+                      <div class="metric-box">
+                        <span class="text-xs text-muted block">EMI / mo</span>
+                        <strong>₹{Number(loan.emi_amount).toFixed(0)}</strong>
+                      </div>
+                      <div class="metric-box">
+                        <span class="text-xs text-muted block">Paid</span>
+                        <strong>{loan.paid_months}/{loan.total_months}</strong>
+                      </div>
+                      <div class="metric-box">
+                        <span class="text-xs text-muted block">Left</span>
+                        <strong style="color:var(--accent-primary);">₹{remainingPayable.toFixed(0)}</strong>
+                      </div>
+                    </div>
+
+                    <div class="progress-track mt-3">
+                      <div class="progress-fill" style={`width:${progressPct}%; background:${isCompleted ? '#10b981' : '#14b8a6'};`}></div>
+                    </div>
+
+                    <div class="text-xs text-muted mt-2 flex-between flex-wrap gap-1">
+                      <span>{progressPct}% paid ({remainingMonths} left)</span>
+                      <span>{Number(loan.interest_rate) > 0 ? `${loan.interest_rate}% p.a.` : 'No-cost / 0%'}</span>
+                    </div>
+
+                    {loan.notes && (
+                      <div class="text-xs text-muted mt-2" style="word-break:break-word;">📝 {loan.notes}</div>
+                    )}
+                  </div>
+
+                  <div class="flex gap-2 flex-wrap pt-2" style="border-top: 1px solid var(--border-color);">
+                    {!isCompleted && (
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-success flex-1 pay-emi-btn"
+                        data-id={loan.id}
+                        data-name={loan.loan_name}
+                        data-amt={loan.emi_amount}
+                      >
+                        ✓ Pay EMI (₹{Number(loan.emi_amount).toFixed(0)})
+                      </button>
+                    )}
+                    <button type="button" class="btn btn-sm btn-secondary edit-emi-btn" data-id={loan.id}>✏️ Edit</button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+
+        {emiPayments.length > 0 && (
+          <div class="glass-card p-4">
+            <h2 class="h4 mb-3">🧾 EMI Payment Logs</h2>
+            <div style="overflow-x:auto;">
+              <table class="table w-full text-sm">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Loan</th>
+                    <th>Installment</th>
+                    <th>Amount</th>
+                    <th>Note</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {emiPayments.map((p: any) => (
+                    <tr>
+                      <td>{formatDateDisplay(p.paid_date)}</td>
+                      <td>
+                        <strong>{p.loan_name}</strong>
+                        {p.lender && <div class="text-xs text-muted">{p.lender}</div>}
+                      </td>
+                      <td>#{p.installment_no || '-'}</td>
+                      <td style="font-weight:700; color:var(--accent-primary);">₹{Number(p.amount).toFixed(0)}</td>
+                      <td class="text-muted">{p.note || '-'}</td>
+                      <td class="text-right">
+                        <button type="button" class="btn btn-xs btn-danger del-emi-pay-btn" data-id={p.id}>✕</button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </section>
+
+      <script id="udharBootstrap" type="application/json" set:html={JSON.stringify({
+        udharEntries,
+        emiLoans,
+        todayLocal,
+      }).replace(/</g, '\\u003c')} />
+    </main>
+  ) : (
+    <!-- Public SEO Landing View -->
+    <main class="container animate-fade-in pb-12">
+      <section class="glass-card p-6 mb-6 text-center">
+        <div style="font-size:3rem;" class="mb-2">🤝</div>
+        <h1 class="h1 mb-2">Udhar &amp; EMI Tracker</h1>
+        <p class="text-muted mx-auto mb-5" style="max-width:620px;">
+          Keep clear personal lending &amp; borrowing records (Len-Den), send one-tap WhatsApp reminders, log partial repayments, and track monthly loan EMIs with payoff progress bars.
+        </p>
+        <div class="flex justify-center gap-3 flex-wrap">
+          <a href="/register" class="btn btn-primary">Create Free Account</a>
+          <a href="/login" class="btn btn-secondary">Login</a>
+        </div>
+      </section>
+
+      <div class="grid gap-4 mb-6" style="grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));">
+        <div class="glass-card p-4">
+          <h3 class="h4 mb-1">↗ Lena Hai / ↙ Dena Hai</h3>
+          <p class="text-sm text-muted mb-0">Track both lent and borrowed money with instant net balance and automatic settlement.</p>
+        </div>
+        <div class="glass-card p-4">
+          <h3 class="h4 mb-1">💬 WhatsApp Reminders</h3>
+          <p class="text-sm text-muted mb-0">Pre-fill polite payment reminders with remaining balance and due date in one tap.</p>
+        </div>
+        <div class="glass-card p-4">
+          <h3 class="h4 mb-1">🏦 Loan EMI Progress</h3>
+          <p class="text-sm text-muted mb-0">Monitor remaining installments, monthly due dates, and payoff progress across all loans.</p>
+        </div>
+      </div>
+    </main>
+  )}
+
+  <!-- Add / Edit Udhar Modal -->
+  <div id="udharModal" class="modal-overlay" style="display:none;">
+    <div class="modal-content" style="max-width: 480px; width: 95%;">
+      <div class="modal-header">
+        <h3 class="modal-title" id="udharModalTitle">Add Udhar Entry</h3>
+        <button type="button" class="modal-close" onclick="document.getElementById('udharModal').style.display='none'">&times;</button>
+      </div>
+      <div class="modal-body">
+        <form id="udharForm" class="flex flex-col gap-3">
+          <input type="hidden" name="action" value="save_udhar">
+          <input type="hidden" name="id" id="udId" value="0">
+
+          <div class="grid gap-3" style="grid-template-columns: 1fr 1fr;">
+            <div>
+              <label class="form-label">Type *</label>
+              <select name="direction" id="udDir" class="form-select">
+                <option value="lent">↗ You Gave (Lena Hai)</option>
+                <option value="borrowed">↙ You Took (Dena Hai)</option>
+              </select>
+            </div>
+            <div>
+              <label class="form-label">Amount (₹) *</label>
+              <input type="number" step="0.01" min="1" name="principal" id="udPrincipal" class="form-control" required>
+            </div>
+          </div>
+
+          <div class="grid gap-3" style="grid-template-columns: 1.2fr 1fr;">
+            <div>
+              <label class="form-label">Person Name *</label>
+              <input type="text" name="person_name" id="udName" class="form-control" required placeholder="e.g. Rahul Sharma">
+            </div>
+            <div>
+              <label class="form-label">Phone (WhatsApp)</label>
+              <input type="tel" name="phone" id="udPhone" class="form-control" placeholder="10-digit number">
+            </div>
+          </div>
+
+          <div class="grid gap-3" style="grid-template-columns: 1fr 1fr;">
+            <div>
+              <label class="form-label">Return Due Date</label>
+              <input type="date" name="due_date" id="udDueDate" class="form-control">
+            </div>
+            <div>
+              <label class="form-label">Status</label>
+              <select name="status" id="udStatus" class="form-select">
+                <option value="open">Open</option>
+                <option value="settled">Settled</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label class="form-label">Notes</label>
+            <input type="text" name="notes" id="udNotes" class="form-control" placeholder="Reason / UPI ref / promised date...">
+          </div>
+
+          <div class="flex gap-2 mt-2">
+            <button type="button" id="delUdharBtn" class="btn btn-danger" style="display:none;">Delete</button>
+            <button type="submit" class="btn btn-primary flex-1">Save Entry</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add Udhar Repayment Modal -->
+  <div id="udharPayModal" class="modal-overlay" style="display:none;">
+    <div class="modal-content modal-sm">
+      <div class="modal-header">
+        <h3 class="modal-title" id="udharPayTitle">💵 Record Repayment</h3>
+        <button type="button" class="modal-close" onclick="document.getElementById('udharPayModal').style.display='none'">&times;</button>
+      </div>
+      <div class="modal-body">
+        <form id="udharPayForm" class="flex flex-col gap-3">
+          <input type="hidden" name="action" value="add_udhar_payment">
+          <input type="hidden" name="entry_id" id="upEntryId" value="0">
+          <div class="grid gap-3" style="grid-template-columns: 1fr 1fr;">
+            <div>
+              <label class="form-label">Amount (₹) *</label>
+              <input type="number" step="0.01" min="1" name="amount" id="upAmount" class="form-control" required>
+            </div>
+            <div>
+              <label class="form-label">Date</label>
+              <input type="date" name="payment_date" class="form-control" required value={todayLocal}>
+            </div>
+          </div>
+          <div class="grid gap-3" style="grid-template-columns: 1fr 1fr;">
+            <div>
+              <label class="form-label">Mode</label>
+              <select name="payment_mode" class="form-select">
+                <option value="UPI">UPI</option>
+                <option value="Cash">Cash</option>
+                <option value="Bank">Bank</option>
+                <option value="Card">Card</option>
+              </select>
+            </div>
+            <div>
+              <label class="form-label">Note</label>
+              <input type="text" name="note" class="form-control" placeholder="Partial / full">
+            </div>
+          </div>
+          <button type="submit" class="btn btn-success mt-2">Save Repayment</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add / Edit EMI Loan Modal -->
+  <div id="emiModal" class="modal-overlay" style="display:none;">
+    <div class="modal-content" style="max-width: 500px; width: 95%;">
+      <div class="modal-header">
+        <h3 class="modal-title" id="emiModalTitle">Add EMI Loan</h3>
+        <button type="button" class="modal-close" onclick="document.getElementById('emiModal').style.display='none'">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="flex gap-1 flex-wrap mb-3" id="emiPresets">
+          <span class="text-xs text-muted mr-1" style="align-self:center;">Quick fill:</span>
+          <button type="button" class="btn btn-xs btn-secondary emi-preset-btn" data-name="Bike EMI" data-months="24" data-rate="10.5">🏍️ Bike</button>
+          <button type="button" class="btn btn-xs btn-secondary emi-preset-btn" data-name="Car Loan" data-months="60" data-rate="9.0">🚗 Car</button>
+          <button type="button" class="btn btn-xs btn-secondary emi-preset-btn" data-name="Home Loan" data-months="240" data-rate="8.5">🏠 Home</button>
+          <button type="button" class="btn btn-xs btn-secondary emi-preset-btn" data-name="Mobile No-Cost EMI" data-months="9" data-rate="0">📱 Phone</button>
+        </div>
+
+        <form id="emiForm" class="flex flex-col gap-3">
+          <input type="hidden" name="action" value="save_emi">
+          <input type="hidden" name="id" id="emId" value="0">
+
+          <div class="grid gap-3" style="grid-template-columns: 1.3fr 1fr;">
+            <div>
+              <label class="form-label">Loan Name *</label>
+              <input type="text" name="loan_name" id="emName" class="form-control" required placeholder="e.g. Swift Car Loan">
+            </div>
+            <div>
+              <label class="form-label">Bank / Lender</label>
+              <input type="text" name="lender" id="emLender" class="form-control" placeholder="e.g. HDFC, SBI, Bajaj">
+            </div>
+          </div>
+
+          <div class="grid gap-3" style="grid-template-columns: 1fr 1fr 1fr;">
+            <div>
+              <label class="form-label">Monthly EMI (₹) *</label>
+              <input type="number" step="0.01" min="1" name="emi_amount" id="emAmt" class="form-control" required>
+            </div>
+            <div>
+              <label class="form-label">Total Months *</label>
+              <input type="number" min="1" max="600" name="total_months" id="emTotal" class="form-control" required value="12">
+            </div>
+            <div>
+              <label class="form-label">Paid Months</label>
+              <input type="number" min="0" max="600" name="paid_months" id="emPaid" class="form-control" value="0">
+            </div>
+          </div>
+
+          <div class="grid gap-3" style="grid-template-columns: 1fr 1fr 1fr;">
+            <div>
+              <label class="form-label">Principal (₹)</label>
+              <input type="number" step="0.01" min="0" name="principal" id="emPrincipal" class="form-control" value="0">
+            </div>
+            <div>
+              <label class="form-label">Interest (% p.a.)</label>
+              <input type="number" step="0.01" min="0" name="interest_rate" id="emRate" class="form-control" value="0">
+            </div>
+            <div>
+              <label class="form-label">Due Day (1–28)</label>
+              <input type="number" min="1" max="28" name="due_day" id="emDueDay" class="form-control" value="5">
+            </div>
+          </div>
+
+          <div class="grid gap-3" style="grid-template-columns: 1fr 1.5fr;">
+            <div>
+              <label class="form-label">Start Date</label>
+              <input type="date" name="start_date" id="emStart" class="form-control">
+            </div>
+            <div>
+              <label class="form-label">Notes</label>
+              <input type="text" name="notes" id="emNotes" class="form-control" placeholder="Auto-debit bank / account note">
+            </div>
+          </div>
+
+          <div class="flex gap-2 mt-2">
+            <button type="button" id="delEmiBtn" class="btn btn-danger" style="display:none;">Delete</button>
+            <button type="submit" class="btn btn-primary flex-1">Save EMI Loan</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+</Layout>
+
+<script>
+  const bootstrapEl = document.getElementById('udharBootstrap');
+  if (bootstrapEl) {
+    const boot = JSON.parse(bootstrapEl.textContent || '{}');
+    const udharMap = new Map<string, any>();
+    const emiMap = new Map<string, any>();
+    (boot.udharEntries || []).forEach((e: any) => udharMap.set(String(e.id), e));
+    (boot.emiLoans || []).forEach((l: any) => emiMap.set(String(l.id), l));
+
+    function showModal(id: string) {
+      const el = document.getElementById(id);
+      if (el) el.style.display = 'flex';
+    }
+
+    document.querySelectorAll('.modal-overlay').forEach(ov => {
+      ov.addEventListener('click', (e) => {
+        if (e.target === ov) (ov as HTMLElement).style.display = 'none';
+      });
+    });
+
+    // Tab switching (persisted in sessionStorage)
+    const tabBtns = document.querySelectorAll('.tab-btn');
+    function activateTab(tab: string) {
+      tabBtns.forEach(b => {
+        const isActive = b.getAttribute('data-tab') === tab;
+        b.classList.toggle('btn-primary', isActive);
+        b.classList.toggle('btn-secondary', !isActive);
+      });
+      document.querySelectorAll('.tab-panel').forEach(p => {
+        (p as HTMLElement).style.display = p.id === `tab-${tab}` ? 'block' : 'none';
+      });
+      try { sessionStorage.setItem('udhar_active_tab', tab); } catch {}
+    }
+    tabBtns.forEach(b => b.addEventListener('click', () => activateTab(b.getAttribute('data-tab') || 'udhar')));
+    try {
+      const savedTab = sessionStorage.getItem('udhar_active_tab');
+      if (savedTab === 'emi') activateTab('emi');
+    } catch {}
+
+    async function postUdhar(payload: Record<string, any>, btn: HTMLButtonElement | null, loadingText: string) {
+      const restore = (window as any).__setBtnLoading?.(btn, loadingText);
+      try {
+        const res = await fetch('/api/udhar', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success !== false) {
+          (window as any).__startNavProgress?.();
+          window.location.reload();
+        } else {
+          restore?.();
+          alert(data.message || 'Operation failed.');
+        }
+      } catch {
+        restore?.();
+        alert('Network error. Please try again.');
+      }
+    }
+
+    // Udhar CRUD
+    const udharForm = document.getElementById('udharForm') as HTMLFormElement | null;
+    function openNewUdhar() {
+      udharForm?.reset();
+      document.getElementById('udharModalTitle')!.textContent = 'Add Udhar Entry';
+      (document.getElementById('udId') as HTMLInputElement).value = '0';
+      document.getElementById('delUdharBtn')!.style.display = 'none';
+      showModal('udharModal');
+    }
+    document.getElementById('addUdharBtn')?.addEventListener('click', openNewUdhar);
+    document.getElementById('emptyAddUdharBtn')?.addEventListener('click', openNewUdhar);
+
+    document.querySelectorAll('.edit-udhar-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const e = udharMap.get(btn.getAttribute('data-id') || '');
+        if (!e || !udharForm) return;
+        udharForm.reset();
+        document.getElementById('udharModalTitle')!.textContent = 'Edit Udhar Entry';
+        (document.getElementById('udId') as HTMLInputElement).value = String(e.id);
+        (document.getElementById('udDir') as HTMLSelectElement).value = e.direction || 'lent';
+        (document.getElementById('udPrincipal') as HTMLInputElement).value = String(e.principal ?? 0);
+        (document.getElementById('udName') as HTMLInputElement).value = e.person_name || '';
+        (document.getElementById('udPhone') as HTMLInputElement).value = e.phone || '';
+        (document.getElementById('udDueDate') as HTMLInputElement).value = e.due_date || '';
+        (document.getElementById('udStatus') as HTMLSelectElement).value = e.status || 'open';
+        (document.getElementById('udNotes') as HTMLInputElement).value = e.notes || '';
+        document.getElementById('delUdharBtn')!.style.display = 'inline-flex';
+        showModal('udharModal');
+      });
+    });
+
+    udharForm?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const payload = Object.fromEntries(new FormData(udharForm).entries());
+      postUdhar(payload, udharForm.querySelector('button[type="submit"]') as HTMLButtonElement | null, 'Saving...');
+    });
+
+    document.getElementById('delUdharBtn')?.addEventListener('click', () => {
+      if (!confirm('Delete this Udhar entry and ALL its repayments?')) return;
+      const id = (document.getElementById('udId') as HTMLInputElement).value;
+      postUdhar({ action: 'delete_udhar', id }, document.getElementById('delUdharBtn') as HTMLButtonElement, '...');
+    });
+
+    document.querySelectorAll('.toggle-udhar-status-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        postUdhar(
+          { action: 'set_udhar_status', id: btn.getAttribute('data-id'), status: btn.getAttribute('data-next-status') },
+          btn as HTMLButtonElement,
+          '...'
+        );
+      });
+    });
+
+    // Udhar Repayments
+    document.querySelectorAll('.quick-pay-udhar-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        (document.getElementById('upEntryId') as HTMLInputElement).value = btn.getAttribute('data-id') || '0';
+        (document.getElementById('upAmount') as HTMLInputElement).value = btn.getAttribute('data-due') || '';
+        document.getElementById('udharPayTitle')!.textContent = `💵 Repayment — ${btn.getAttribute('data-name') || ''}`;
+        showModal('udharPayModal');
+      });
+    });
+
+    document.getElementById('udharPayForm')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const frm = e.target as HTMLFormElement;
+      postUdhar(Object.fromEntries(new FormData(frm).entries()), frm.querySelector('button[type="submit"]') as HTMLButtonElement | null, 'Saving...');
+    });
+
+    document.querySelectorAll('.del-udhar-pay-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (!confirm('Delete this repayment log?')) return;
+        postUdhar({ action: 'delete_udhar_payment', id: btn.getAttribute('data-id') }, btn as HTMLButtonElement, '...');
+      });
+    });
+
+    // WhatsApp / Copy Reminder
+    document.querySelectorAll('.wa-remind-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const e = udharMap.get(btn.getAttribute('data-id') || '');
+        if (!e) return;
+        const due = Number(btn.getAttribute('data-due') || 0).toFixed(0);
+        const msg = e.direction === 'lent'
+          ? `Hi ${e.person_name}, friendly reminder regarding the pending balance of ₹${due}${e.due_date ? ` (due ${e.due_date})` : ''}. Please let me know when convenient. Thanks!`
+          : `Hi ${e.person_name}, note for my pending payment of ₹${due}${e.due_date ? ` (due ${e.due_date})` : ''}.`;
+        await navigator.clipboard.writeText(msg).catch(() => {});
+        const digits = String(e.phone || '').replace(/\D/g, '');
+        if (digits.length >= 10) {
+          const waPhone = digits.length === 10 ? `91${digits}` : digits;
+          window.open(`https://wa.me/${waPhone}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
+        } else {
+          const orig = btn.textContent;
+          btn.textContent = '✅';
+          setTimeout(() => { btn.textContent = orig; }, 1500);
+        }
+      });
+    });
+
+    // Udhar Search / Filter
+    const udharSearch = document.getElementById('udharSearch') as HTMLInputElement | null;
+    const udharFilter = document.getElementById('udharFilter') as HTMLSelectElement | null;
+    function filterUdhar() {
+      const q = (udharSearch?.value || '').trim().toLowerCase();
+      const f = udharFilter?.value || '';
+      document.querySelectorAll('.udhar-card').forEach(card => {
+        const el = card as HTMLElement;
+        const matchQ = !q || (el.dataset.search || '').includes(q);
+        let matchF = true;
+        if (f === 'lent' || f === 'borrowed') matchF = el.dataset.direction === f;
+        else if (f === 'overdue') matchF = el.dataset.overdue === '1';
+        else if (f === 'settled') matchF = el.dataset.status === 'settled';
+        el.style.display = matchQ && matchF ? 'flex' : 'none';
+      });
+    }
+    udharSearch?.addEventListener('input', filterUdhar);
+    udharFilter?.addEventListener('change', filterUdhar);
+
+    // EMI CRUD
+    const emiForm = document.getElementById('emiForm') as HTMLFormElement | null;
+    function openNewEmi() {
+      emiForm?.reset();
+      document.getElementById('emiModalTitle')!.textContent = 'Add EMI Loan';
+      (document.getElementById('emId') as HTMLInputElement).value = '0';
+      (document.getElementById('emTotal') as HTMLInputElement).value = '12';
+      (document.getElementById('emPaid') as HTMLInputElement).value = '0';
+      (document.getElementById('emDueDay') as HTMLInputElement).value = '5';
+      document.getElementById('emiPresets')!.style.display = 'flex';
+      document.getElementById('delEmiBtn')!.style.display = 'none';
+      showModal('emiModal');
+    }
+    document.getElementById('addEmiBtn')?.addEventListener('click', openNewEmi);
+    document.getElementById('emptyAddEmiBtn')?.addEventListener('click', openNewEmi);
+
+    document.querySelectorAll('.emi-preset-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        (document.getElementById('emName') as HTMLInputElement).value = btn.getAttribute('data-name') || '';
+        (document.getElementById('emTotal') as HTMLInputElement).value = btn.getAttribute('data-months') || '12';
+        (document.getElementById('emRate') as HTMLInputElement).value = btn.getAttribute('data-rate') || '0';
+      });
+    });
+
+    document.querySelectorAll('.edit-emi-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const l = emiMap.get(btn.getAttribute('data-id') || '');
+        if (!l || !emiForm) return;
+        emiForm.reset();
+        document.getElementById('emiModalTitle')!.textContent = 'Edit EMI Loan';
+        document.getElementById('emiPresets')!.style.display = 'none';
+        (document.getElementById('emId') as HTMLInputElement).value = String(l.id);
+        (document.getElementById('emName') as HTMLInputElement).value = l.loan_name || '';
+        (document.getElementById('emLender') as HTMLInputElement).value = l.lender || '';
+        (document.getElementById('emAmt') as HTMLInputElement).value = String(l.emi_amount ?? 0);
+        (document.getElementById('emTotal') as HTMLInputElement).value = String(l.total_months ?? 12);
+        (document.getElementById('emPaid') as HTMLInputElement).value = String(l.paid_months ?? 0);
+        (document.getElementById('emPrincipal') as HTMLInputElement).value = String(l.principal ?? 0);
+        (document.getElementById('emRate') as HTMLInputElement).value = String(l.interest_rate ?? 0);
+        (document.getElementById('emDueDay') as HTMLInputElement).value = String(l.due_day ?? 5);
+        (document.getElementById('emStart') as HTMLInputElement).value = l.start_date || '';
+        (document.getElementById('emNotes') as HTMLInputElement).value = l.notes || '';
+        document.getElementById('delEmiBtn')!.style.display = 'inline-flex';
+        showModal('emiModal');
+      });
+    });
+
+    emiForm?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const payload = Object.fromEntries(new FormData(emiForm).entries());
+      try { sessionStorage.setItem('udhar_active_tab', 'emi'); } catch {}
+      postUdhar(payload, emiForm.querySelector('button[type="submit"]') as HTMLButtonElement | null, 'Saving...');
+    });
+
+    document.getElementById('delEmiBtn')?.addEventListener('click', () => {
+      if (!confirm('Delete this EMI loan and ALL its payment logs?')) return;
+      const id = (document.getElementById('emId') as HTMLInputElement).value;
+      try { sessionStorage.setItem('udhar_active_tab', 'emi'); } catch {}
+      postUdhar({ action: 'delete_emi', id }, document.getElementById('delEmiBtn') as HTMLButtonElement, '...');
+    });
+
+    document.querySelectorAll('.pay-emi-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const name = btn.getAttribute('data-name') || 'EMI';
+        const amt = btn.getAttribute('data-amt') || '0';
+        if (!confirm(`Log installment payment of ₹${amt} for ${name}?`)) return;
+        try { sessionStorage.setItem('udhar_active_tab', 'emi'); } catch {}
+        postUdhar({ action: 'pay_emi', loan_id: btn.getAttribute('data-id'), amount: amt }, btn as HTMLButtonElement, '...');
+      });
+    });
+
+    document.querySelectorAll('.del-emi-pay-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (!confirm('Delete this EMI payment log and decrement paid months?')) return;
+        try { sessionStorage.setItem('udhar_active_tab', 'emi'); } catch {}
+        postUdhar({ action: 'delete_emi_payment', id: btn.getAttribute('data-id') }, btn as HTMLButtonElement, '...');
+      });
+    });
+  }
+</script>
+
+<style>
+  .udhar-card, .emi-card {
+    transition: transform 0.2s, box-shadow 0.2s;
+  }
+  .udhar-card:hover, .emi-card:hover {
+    transform: translateY(-2px);
+  }
+  .metric-box {
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    padding: 0.45rem 0.55rem;
+    text-align: center;
+  }
+  .progress-track {
+    width: 100%;
+    height: 8px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.18);
+    overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%;
+    border-radius: 999px;
+    transition: width 0.3s ease;
+  }
+  .status-pill {
+    font-size: 0.65rem;
+    font-weight: 800;
+    padding: 0.16rem 0.5rem;
+    border-radius: 999px;
+    letter-spacing: 0.03em;
+    white-space: nowrap;
+  }
+  .badge-overdue {
+    background: rgba(244, 63, 94, 0.18);
+    color: var(--accent-danger);
+  }
+  .badge-soon {
+    background: rgba(245, 158, 11, 0.18);
+    color: var(--accent-warning);
+  }
+  .badge-ok {
+    background: rgba(16, 185, 129, 0.16);
+    color: var(--accent-success);
+  }
+  .badge-active {
+    background: rgba(20, 184, 166, 0.18);
+    color: var(--accent-primary);
+  }
+  .badge-muted {
+    background: rgba(148, 163, 184, 0.15);
+    color: var(--text-muted);
+  }
+</style>

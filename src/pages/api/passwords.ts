@@ -10,6 +10,7 @@ import {
   saveUserVaultSetup,
 } from '../../lib/db';
 import { parseJsonBody, jsonResponse } from '../../lib/security';
+import { getCategoryColor } from '../../lib/passwordColors';
 
 function isEncryptedPayload(val: unknown): val is string {
   if (typeof val !== 'string') return false;
@@ -136,18 +137,21 @@ export const POST: APIRoute = async (context) => {
       return jsonResponse({ success: true });
     }
 
-    const { id, service_name, service_id, email, password, category, color, website_url } = data;
+    const { id, service_name, service_id, email, password, category, website_url } = data;
     const passwordId = parseInt(String(id || '0'), 10);
     const safeService = typeof service_name === 'string' ? service_name.trim() : '';
     const safePassword = typeof password === 'string' ? password : '';
+    const safeCategory = typeof category === 'string' ? category.trim() : '';
+    // Auto-assign color deterministically from the website category
+    const autoCategoryColor = getCategoryColor(safeCategory);
 
     const details = {
       service_name: safeService,
       service_id: typeof service_id === 'string' ? service_id : '',
       email: typeof email === 'string' ? email : '',
       password: safePassword,
-      category: typeof category === 'string' ? category : '',
-      color: typeof color === 'string' && color ? color : '#ffffff',
+      category: safeCategory,
+      color: autoCategoryColor,
       website_url: typeof website_url === 'string' ? website_url : '',
     };
 
@@ -166,7 +170,7 @@ export const POST: APIRoute = async (context) => {
         return jsonResponse({ success: false, message: 'Service name and password are required.' }, 400);
       }
       const createdId = await createPassword(db, user.userId, details);
-      return jsonResponse({ success: true, id: createdId });
+      return jsonResponse({ success: true, id: createdId, color: autoCategoryColor });
     }
 
     if (action === 'update') {
@@ -175,7 +179,7 @@ export const POST: APIRoute = async (context) => {
       }
       const changes = await updatePassword(db, passwordId, user.userId, details);
       if (!changes) return jsonResponse({ success: false, message: 'Password entry not found.' }, 404);
-      return jsonResponse({ success: true });
+      return jsonResponse({ success: true, color: autoCategoryColor });
     }
 
     if (action === 'delete') {

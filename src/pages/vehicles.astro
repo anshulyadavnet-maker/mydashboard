@@ -1,0 +1,1054 @@
+---
+import Layout from '../components/Layout.astro';
+import {
+  getDB,
+  getVehicles,
+  getVehicleServices,
+  recordToolUsageBackground,
+} from '../lib/db';
+import { getLocalDateString } from '../lib/milk';
+
+const user = Astro.locals.user;
+const isLoggedIn = !!user;
+const todayLocal = getLocalDateString();
+const currentYear = todayLocal.slice(0, 4);
+
+const TYPE_META: Record<string, { label: string; icon: string; color: string }> = {
+  bike: { label: 'Bike', icon: '🏍️', color: '#f97316' },
+  scooter: { label: 'Scooter', icon: '🛵', color: '#06b6d4' },
+  car: { label: 'Car', icon: '🚗', color: '#2563eb' },
+  ev: { label: 'EV', icon: '⚡', color: '#10b981' },
+  other: { label: 'Other', icon: '🚐', color: '#64748b' },
+};
+
+const FUEL_LABELS: Record<string, string> = {
+  petrol: 'Petrol',
+  diesel: 'Diesel',
+  cng: 'CNG',
+  electric: 'Electric',
+  hybrid: 'Hybrid',
+};
+
+const SERVICE_META: Record<string, { label: string; icon: string }> = {
+  regular: { label: 'Regular Service', icon: '🔧' },
+  oil: { label: 'Oil Change', icon: '🛢️' },
+  tyre: { label: 'Tyres', icon: '🛞' },
+  battery: { label: 'Battery', icon: '🔋' },
+  repair: { label: 'Repair', icon: '🛠️' },
+  insurance: { label: 'Insurance', icon: '🛡️' },
+  puc: { label: 'PUC Certificate', icon: '🌿' },
+  wash: { label: 'Wash / Detail', icon: '🫧' },
+  other: { label: 'Other', icon: '📋' },
+};
+
+type Urgency = 'overdue' | 'soon' | 'ok' | 'none';
+
+interface StatusInfo {
+  urgency: Urgency;
+  label: string;
+  daysLeft: number | null;
+}
+
+function getDateStatus(dateStr: string | null | undefined, todayMs: number, warnDays = 30): StatusInfo {
+  if (!dateStr) return { urgency: 'none', label: 'Not set', daysLeft: null };
+  const targetMs = new Date(`${dateStr}T00:00:00Z`).getTime();
+  if (isNaN(targetMs)) return { urgency: 'none', label: 'Not set', daysLeft: null };
+  const daysLeft = Math.ceil((targetMs - todayMs) / (1000 * 60 * 60 * 24));
+  if (daysLeft < 0) return { urgency: 'overdue', label: `EXPIRED ${Math.abs(daysLeft)}d`, daysLeft };
+  if (daysLeft === 0) return { urgency: 'overdue', label: 'DUE TODAY', daysLeft };
+  if (daysLeft <= warnDays) return { urgency: 'soon', label: `${daysLeft}d left`, daysLeft };
+  return { urgency: 'ok', label: `${daysLeft}d left`, daysLeft };
+}
+
+function getKmStatus(currentKm: number, nextKm: number | null | undefined): { urgency: Urgency; label: string; kmLeft: number | null } {
+  if (nextKm === null || nextKm === undefined || nextKm <= 0) return { urgency: 'none', label: 'Not set', kmLeft: null };
+  const kmLeft = nextKm - currentKm;
+  if (kmLeft < 0) return { urgency: 'overdue', label: `OVERDUE ${Math.abs(kmLeft)} km`, kmLeft };
+  if (kmLeft === 0) return { urgency: 'overdue', label: 'DUE NOW', kmLeft };
+  if (kmLeft <= 500) return { urgency: 'soon', label: `${kmLeft} km left`, kmLeft };
+  return { urgency: 'ok', label: `${kmLeft} km left`, kmLeft };
+}
+
+function formatDateDisplay(dStr: string | null | undefined): string {
+  if (!dStr) return '-';
+  const dt = new Date(`${dStr}T00:00:00Z`);
+  if (isNaN(dt.getTime())) return '-';
+  return dt.toLocaleDateString('en-IN', {
+    timeZone: 'UTC',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+interface AlertItem {
+  vehicleId: number;
+  vehicleName: string;
+  regNumber: string;
+  kind: string;
+  urgency: 'overdue' | 'soon';
+  label: string;
+  detail: string;
+  sortKey: number;
+}
+
+interface VehicleRow {
+  vehicle: any;
+  insurance: StatusInfo;
+  puc: StatusInfo;
+  rc: StatusInfo;
+  serviceDate: StatusInfo;
+  serviceKm: { urgency: Urgency; label: string; kmLeft: number | null };
+  totalSpend: number;
+  yearSpend: number;
+  serviceCount: number;
+}
+
+let vehicles: any[] = [];
+let services: any[] = [];
+let vehicleRows: VehicleRow[] = [];
+let alerts: AlertItem[] = [];
+let summary = {
+  totalVehicles: 0,
+  alertCount: 0,
+  yearSpend: 0,
+  totalSpend: 0,
+};
+
+if (isLoggedIn) {
+  const db = getDB(Astro);
+  recordToolUsageBackground(Astro, db, user.userId, 'vehicles');
+
+  const [vRes, sRes] = await Promise.all([
+    getVehicles(db, user.userId),
+    getVehicleServices(db, user.userId),
+  ]);
+
+  vehicles = vRes as any[];
+  services = sRes as any[];
+
+  const spendByVehicle = new Map<number, { total: number; year: number; count: number }>();
+  for (const s of services) {
+    const vid = Number(s.vehicle_id);
+    const cost = Number(s.cost) || 0;
+    const isThisYear = String(s.service_date || '').startsWith(currentYear);
+    const cur = spendByVehicle.get(vid) || { total: 0, year: 0, count: 0 };
+    cur.total += cost;
+    if (isThisYear) cur.year += cost;
+    cur.count += 1;
+    spendByVehicle.set(vid, cur);
+
+    summary.totalSpend += cost;
+    if (isThisYear) summary.yearSpend += cost;
+  }
+
+  const todayMs = new Date(`${todayLocal}T00:00:00Z`).getTime();
+
+  for (const v of vehicles) {
+    const vid = Number(v.id);
+    const spend = spendByVehicle.get(vid) || { total: 0, year: 0, count: 0 };
+    const currentKm = Number(v.current_km) || 0;
+    const insurance = getDateStatus(v.insurance_expiry, todayMs, 30);
+    const puc = getDateStatus(v.puc_expiry, todayMs, 30);
+    const rc = getDateStatus(v.rc_expiry, todayMs, 45);
+    const serviceDate = getDateStatus(v.next_service_date, todayMs, 30);
+    const serviceKm = getKmStatus(currentKm, v.next_service_km !== null && v.next_service_km !== undefined ? Number(v.next_service_km) : null);
+
+    if (v.active === 1) {
+      summary.totalVehicles += 1;
+
+      const pushDateAlert = (kind: string, st: StatusInfo, dateVal: string | null) => {
+        if (st.urgency === 'overdue' || st.urgency === 'soon') {
+          alerts.push({
+            vehicleId: vid,
+            vehicleName: v.name,
+            regNumber: v.reg_number || '',
+            kind,
+            urgency: st.urgency,
+            label: st.label,
+            detail: formatDateDisplay(dateVal),
+            sortKey: st.daysLeft ?? 9999,
+          });
+        }
+      };
+
+      pushDateAlert('Insurance', insurance, v.insurance_expiry);
+      pushDateAlert('PUC', puc, v.puc_expiry);
+      pushDateAlert('RC / Fitness', rc, v.rc_expiry);
+      pushDateAlert('Service', serviceDate, v.next_service_date);
+
+      if (serviceKm.urgency === 'overdue' || serviceKm.urgency === 'soon') {
+        alerts.push({
+          vehicleId: vid,
+          vehicleName: v.name,
+          regNumber: v.reg_number || '',
+          kind: 'Service (KM)',
+          urgency: serviceKm.urgency,
+          label: serviceKm.label,
+          detail: `Due at ${Number(v.next_service_km).toLocaleString('en-IN')} km`,
+          sortKey: (serviceKm.kmLeft ?? 0) < 0 ? -100 : 15,
+        });
+      }
+    }
+
+    vehicleRows.push({
+      vehicle: v,
+      insurance,
+      puc,
+      rc,
+      serviceDate,
+      serviceKm,
+      totalSpend: spend.total,
+      yearSpend: spend.year,
+      serviceCount: spend.count,
+    });
+  }
+
+  alerts.sort((a, b) => a.sortKey - b.sortKey);
+  summary.alertCount = alerts.length;
+}
+
+const vehicleSchema = {
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "Can I track bikes, scooters, and cars together?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Yes. Add multiple bikes, scooters, cars, or EVs with their registration numbers, odometer readings, service logs, insurance expiry, PUC validity, and RC renewal dates."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "How do service, insurance, and PUC alerts work?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "The dashboard automatically flags expired or soon-due Insurance, PUC, RC, and scheduled service dates (within 30 days) plus odometer-based service reminders (within 500 km)."
+      }
+    }
+  ]
+};
+---
+<Layout
+  title="Vehicle Service, Insurance & PUC Tracker | My Dashboard"
+  description="Track bike, scooter, and car servicing, oil changes, odometer readings, insurance expiry, PUC certificates, RC validity, and maintenance costs."
+  keywords="vehicle service tracker, bike service log, car maintenance tracker, insurance expiry reminder, puc expiry tracker, odometer log"
+  schema={vehicleSchema}
+  accentColor="#f97316"
+>
+  {isLoggedIn ? (
+    <main class="container animate-fade-in pb-12">
+      <!-- Header -->
+      <div class="flex-between mb-4 flex-wrap gap-3">
+        <div>
+          <h1 class="h2 mb-1">🚗 Vehicle Service / Insurance / PUC</h1>
+          <p class="text-muted text-sm">Track bike &amp; car servicing, odometer km, insurance, PUC, RC renewals, and repair costs.</p>
+        </div>
+        <div class="flex gap-2 flex-wrap">
+          {vehicles.length > 0 && (
+            <button type="button" class="btn btn-secondary" id="openServiceBtn">🔧 Log Service / Renewal</button>
+          )}
+          <button type="button" class="btn btn-primary" id="addVehicleBtn">+ Add Vehicle</button>
+        </div>
+      </div>
+
+      <!-- Summary Cards -->
+      <div class="grid gap-3 mb-6" style="grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));">
+        <div class="glass-card p-3">
+          <span class="text-xs text-muted block">Active Vehicles</span>
+          <strong class="h3 mb-0">{summary.totalVehicles}</strong>
+        </div>
+        <div class="glass-card p-3" style={summary.alertCount > 0 ? 'border-color: rgba(244, 63, 94, 0.45);' : ''}>
+          <span class="text-xs text-muted block">Due / Expiring Alerts</span>
+          <strong class="h3 mb-0" style={summary.alertCount > 0 ? 'color: var(--accent-warning);' : 'color: var(--accent-success);'}>
+            {summary.alertCount}
+          </strong>
+          <span class="text-xs text-muted block mt-1">{summary.alertCount > 0 ? 'Insurance / PUC / Service' : 'All up to date'}</span>
+        </div>
+        <div class="glass-card p-3">
+          <span class="text-xs text-muted block">{currentYear} Spend</span>
+          <strong class="h3 mb-0" style="color: var(--accent-primary);">₹{summary.yearSpend.toFixed(0)}</strong>
+        </div>
+        <div class="glass-card p-3">
+          <span class="text-xs text-muted block">Total Lifetime Spend</span>
+          <strong class="h3 mb-0">₹{summary.totalSpend.toFixed(0)}</strong>
+        </div>
+      </div>
+
+      <!-- Alerts Panel -->
+      {alerts.length > 0 && (
+        <div class="glass-card mb-6 p-4 alert-panel">
+          <div class="flex-between mb-3 flex-wrap gap-2">
+            <div>
+              <h2 class="h4 mb-0">🔔 Upcoming &amp; Expired Vehicle Alerts</h2>
+              <p class="text-xs text-muted mb-0">Insurance, PUC, RC, or scheduled service due within 30 days / 500 km.</p>
+            </div>
+            <span class="status-pill badge-overdue">{alerts.length} Alert{alerts.length > 1 ? 's' : ''}</span>
+          </div>
+          <div class="flex flex-col gap-2">
+            {alerts.map(a => (
+              <div class={`alert-row urgency-${a.urgency}`}>
+                <div class="flex items-center gap-2 flex-wrap">
+                  <span class={`status-pill ${a.urgency === 'overdue' ? 'badge-overdue' : 'badge-soon'}`}>{a.label}</span>
+                  <strong>{a.vehicleName}</strong>
+                  {a.regNumber && <span class="text-xs text-muted">({a.regNumber})</span>}
+                  <span class="text-xs font-semibold">{a.kind}</span>
+                </div>
+                <span class="text-xs text-muted">{a.detail}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <!-- Search & Filters -->
+      {vehicles.length > 0 && (
+        <div class="glass-card mb-4 p-3">
+          <div class="flex gap-2 flex-wrap">
+            <input type="text" id="vehicleSearch" class="form-control flex-1" style="min-width:200px;" placeholder="Search vehicle name, number plate, or insurer...">
+            <select id="typeFilter" class="form-select" style="width:auto;">
+              <option value="">All Types</option>
+              {Object.entries(TYPE_META).map(([key, meta]) => (
+                <option value={key}>{meta.icon} {meta.label}</option>
+              ))}
+            </select>
+          </div>
+        </div>
+      )}
+
+      <!-- Vehicle Cards -->
+      {vehicleRows.length === 0 ? (
+        <div class="glass-card p-8 text-center mb-6">
+          <div style="font-size:2.5rem;" class="mb-2">🚗</div>
+          <h3 class="h4 mb-1">No vehicles added yet</h3>
+          <p class="text-muted text-sm mb-4">Add your bike, scooter, or car to track service schedules, insurance expiry, PUC validity, and maintenance expenses.</p>
+          <button type="button" class="btn btn-primary" id="emptyAddVehicleBtn">+ Add First Vehicle</button>
+        </div>
+      ) : (
+        <div class="grid gap-4 mb-6" style="grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));">
+          {vehicleRows.map(({ vehicle, insurance, puc, rc, serviceDate, serviceKm, totalSpend, yearSpend, serviceCount }) => {
+            const meta = TYPE_META[vehicle.vehicle_type] || TYPE_META.other;
+            const badgeCls = (u: Urgency) =>
+              u === 'overdue' ? 'badge-overdue' :
+              u === 'soon' ? 'badge-soon' :
+              u === 'ok' ? 'badge-ok' : 'badge-muted';
+
+            return (
+              <article
+                class="glass-card p-4 vehicle-card flex flex-col justify-between gap-3"
+                style={`border-top: 4px solid ${meta.color}; opacity: ${vehicle.active ? '1' : '0.68'};`}
+                data-type={vehicle.vehicle_type}
+                data-search={`${vehicle.name} ${vehicle.reg_number} ${vehicle.insurance_provider} ${vehicle.fuel_type}`.toLowerCase()}
+              >
+                <div>
+                  <div class="flex-between items-start gap-2 mb-2">
+                    <div>
+                      <div class="flex items-center gap-2 flex-wrap mb-1">
+                        <span class="text-xs font-semibold" style={`color:${meta.color};`}>{meta.icon} {meta.label}</span>
+                        <span class="text-xs text-muted">• {FUEL_LABELS[vehicle.fuel_type] || vehicle.fuel_type}</span>
+                        {!vehicle.active && <span class="status-pill badge-muted">INACTIVE</span>}
+                      </div>
+                      <h3 class="h4 mb-0">{vehicle.name}</h3>
+                      {vehicle.reg_number && <div class="text-xs text-muted font-mono">{vehicle.reg_number}</div>}
+                    </div>
+                    <button
+                      type="button"
+                      class="btn btn-xs btn-secondary odo-btn"
+                      data-id={vehicle.id}
+                      data-name={vehicle.name}
+                      data-km={vehicle.current_km || 0}
+                      title="Update Odometer Reading"
+                    >
+                      🛣️ {Number(vehicle.current_km || 0).toLocaleString('en-IN')} km
+                    </button>
+                  </div>
+
+                  <div class="grid gap-2 mt-3" style="grid-template-columns: repeat(2, 1fr);">
+                    <div class="status-box">
+                      <div class="flex-between text-xs mb-1">
+                        <span class="text-muted">🛡️ Insurance</span>
+                        <span class={`status-pill ${badgeCls(insurance.urgency)}`}>{insurance.label}</span>
+                      </div>
+                      <div class="text-xs font-semibold">{formatDateDisplay(vehicle.insurance_expiry)}</div>
+                    </div>
+                    <div class="status-box">
+                      <div class="flex-between text-xs mb-1">
+                        <span class="text-muted">🌿 PUC</span>
+                        <span class={`status-pill ${badgeCls(puc.urgency)}`}>{puc.label}</span>
+                      </div>
+                      <div class="text-xs font-semibold">{formatDateDisplay(vehicle.puc_expiry)}</div>
+                    </div>
+                    <div class="status-box">
+                      <div class="flex-between text-xs mb-1">
+                        <span class="text-muted">🔧 Service Date</span>
+                        <span class={`status-pill ${badgeCls(serviceDate.urgency)}`}>{serviceDate.label}</span>
+                      </div>
+                      <div class="text-xs font-semibold">{formatDateDisplay(vehicle.next_service_date)}</div>
+                    </div>
+                    <div class="status-box">
+                      <div class="flex-between text-xs mb-1">
+                        <span class="text-muted">📏 Service KM</span>
+                        <span class={`status-pill ${badgeCls(serviceKm.urgency)}`}>{serviceKm.label}</span>
+                      </div>
+                      <div class="text-xs font-semibold">
+                        {vehicle.next_service_km ? `${Number(vehicle.next_service_km).toLocaleString('en-IN')} km` : '-'}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="text-xs text-muted mt-3 flex-between flex-wrap gap-2">
+                    <span>Spend: <strong style="color:var(--text-primary);">₹{totalSpend.toFixed(0)}</strong> ({currentYear}: ₹{yearSpend.toFixed(0)})</span>
+                    <span>{serviceCount} log{serviceCount !== 1 ? 's' : ''}</span>
+                  </div>
+
+                  {(vehicle.rc_expiry || vehicle.insurance_provider) && (
+                    <div class="text-xs text-muted mt-1 flex-between flex-wrap gap-2">
+                      {vehicle.insurance_provider && <span>Insurer: {vehicle.insurance_provider}</span>}
+                      {vehicle.rc_expiry && <span>RC: {formatDateDisplay(vehicle.rc_expiry)}</span>}
+                    </div>
+                  )}
+
+                  {vehicle.notes && (
+                    <div class="text-xs text-muted mt-2" style="word-break:break-word;">📝 {vehicle.notes}</div>
+                  )}
+                </div>
+
+                <div class="flex gap-2 flex-wrap pt-2" style="border-top: 1px solid var(--border-color);">
+                  <button type="button" class="btn btn-sm btn-primary flex-1 quick-service-btn" data-id={vehicle.id}>
+                    🔧 Log Service
+                  </button>
+                  <button type="button" class="btn btn-sm btn-secondary ics-btn" data-id={vehicle.id} title="Download Reminder (.ics)">
+                    📅
+                  </button>
+                  <button type="button" class="btn btn-sm btn-secondary edit-vehicle-btn" data-id={vehicle.id}>
+                    ✏️ Edit
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      <!-- Service & Renewal History Table -->
+      {services.length > 0 && (
+        <div class="glass-card p-4">
+          <div class="flex-between mb-3 flex-wrap gap-2">
+            <h2 class="h4 mb-0">🧾 Service, Repair &amp; Renewal History</h2>
+            <select id="logVehicleFilter" class="form-select" style="width:auto; font-size:0.82rem;">
+              <option value="">All Vehicles</option>
+              {vehicles.map(v => (
+                <option value={v.id}>{v.name}{v.reg_number ? ` (${v.reg_number})` : ''}</option>
+              ))}
+            </select>
+          </div>
+          <div style="overflow-x:auto;">
+            <table class="table w-full text-sm">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Vehicle</th>
+                  <th>Type</th>
+                  <th>Odometer</th>
+                  <th>Garage / Vendor</th>
+                  <th>Cost</th>
+                  <th>Notes</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {services.map((s: any) => {
+                  const sMeta = SERVICE_META[s.service_type] || SERVICE_META.other;
+                  return (
+                    <tr class="service-log-row" data-vehicle-id={s.vehicle_id}>
+                      <td>{formatDateDisplay(s.service_date)}</td>
+                      <td>
+                        <strong>{s.vehicle_name}</strong>
+                        {s.reg_number && <div class="text-xs text-muted">{s.reg_number}</div>}
+                      </td>
+                      <td>{sMeta.icon} {sMeta.label}</td>
+                      <td>{s.odometer_km ? `${Number(s.odometer_km).toLocaleString('en-IN')} km` : '-'}</td>
+                      <td>{s.garage_name || '-'}</td>
+                      <td style="font-weight:700; color:var(--accent-primary);">₹{Number(s.cost || 0).toFixed(0)}</td>
+                      <td class="text-muted">{s.notes || '-'}</td>
+                      <td class="text-right">
+                        <button type="button" class="btn btn-xs btn-danger del-service-btn" data-id={s.id}>✕</button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      <script id="vehiclesBootstrap" type="application/json" set:html={JSON.stringify({
+        vehicles,
+        todayLocal,
+      }).replace(/</g, '\\u003c')} />
+    </main>
+  ) : (
+    <!-- Public SEO Landing View -->
+    <main class="container animate-fade-in pb-12">
+      <section class="glass-card p-6 mb-6 text-center">
+        <div style="font-size:3rem;" class="mb-2">🚗</div>
+        <h1 class="h1 mb-2">Vehicle Service, Insurance &amp; PUC Tracker</h1>
+        <p class="text-muted mx-auto mb-5" style="max-width:620px;">
+          Track all your bikes, scooters, and cars in one place. Never miss an oil change, scheduled service, insurance renewal, PUC certificate, or RC expiry.
+        </p>
+        <div class="flex justify-center gap-3 flex-wrap">
+          <a href="/register" class="btn btn-primary">Create Free Account</a>
+          <a href="/login" class="btn btn-secondary">Login</a>
+        </div>
+      </section>
+
+      <div class="grid gap-4 mb-6" style="grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));">
+        <div class="glass-card p-4">
+          <h3 class="h4 mb-1">🛡️ Insurance &amp; PUC Alerts</h3>
+          <p class="text-sm text-muted mb-0">Color-coded countdown pills warn you 30 days before Insurance, PUC, or RC expiry.</p>
+        </div>
+        <div class="glass-card p-4">
+          <h3 class="h4 mb-1">🔧 Service by Date or KM</h3>
+          <p class="text-sm text-muted mb-0">Track both odometer intervals and calendar dates; logging a service updates reminders automatically.</p>
+        </div>
+        <div class="glass-card p-4">
+          <h3 class="h4 mb-1">💸 Maintenance Spend Logs</h3>
+          <p class="text-sm text-muted mb-0">Keep a searchable history of oil changes, tyres, batteries, repairs, and vendor costs.</p>
+        </div>
+      </div>
+    </main>
+  )}
+
+  <!-- Add / Edit Vehicle Modal -->
+  <div id="vehicleModal" class="modal-overlay" style="display:none;">
+    <div class="modal-content" style="max-width: 560px; width: 95%;">
+      <div class="modal-header">
+        <h3 class="modal-title" id="vehicleModalTitle">Add Vehicle</h3>
+        <button type="button" class="modal-close" onclick="document.getElementById('vehicleModal').style.display='none'">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="flex gap-1 flex-wrap mb-3" id="vehiclePresets">
+          <span class="text-xs text-muted mr-1" style="align-self:center;">Quick fill:</span>
+          <button type="button" class="btn btn-xs btn-secondary preset-btn" data-type="bike" data-fuel="petrol" data-km="3000" data-days="180">🏍️ Bike</button>
+          <button type="button" class="btn btn-xs btn-secondary preset-btn" data-type="scooter" data-fuel="petrol" data-km="3000" data-days="180">🛵 Scooter</button>
+          <button type="button" class="btn btn-xs btn-secondary preset-btn" data-type="car" data-fuel="petrol" data-km="10000" data-days="365">🚗 Car</button>
+          <button type="button" class="btn btn-xs btn-secondary preset-btn" data-type="ev" data-fuel="electric" data-km="5000" data-days="180">⚡ EV</button>
+        </div>
+
+        <form id="vehicleForm" class="flex flex-col gap-3">
+          <input type="hidden" name="action" value="save_vehicle">
+          <input type="hidden" name="id" id="vhId" value="0">
+
+          <div class="grid gap-3" style="grid-template-columns: 1.4fr 1fr;">
+            <div>
+              <label class="form-label">Vehicle Name *</label>
+              <input type="text" name="name" id="vhName" class="form-control" required placeholder="e.g. Activa 6G, Swift Dzire">
+            </div>
+            <div>
+              <label class="form-label">Reg. Number</label>
+              <input type="text" name="reg_number" id="vhReg" class="form-control" placeholder="e.g. UP 32 AB 1234">
+            </div>
+          </div>
+
+          <div class="grid gap-3" style="grid-template-columns: 1fr 1fr 1fr;">
+            <div>
+              <label class="form-label">Type</label>
+              <select name="vehicle_type" id="vhType" class="form-select">
+                {Object.entries(TYPE_META).map(([key, meta]) => (
+                  <option value={key}>{meta.icon} {meta.label}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label class="form-label">Fuel</label>
+              <select name="fuel_type" id="vhFuel" class="form-select">
+                {Object.entries(FUEL_LABELS).map(([key, lbl]) => (
+                  <option value={key}>{lbl}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label class="form-label">Current KM</label>
+              <input type="number" min="0" name="current_km" id="vhKm" class="form-control" value="0">
+            </div>
+          </div>
+
+          <div class="grid gap-3" style="grid-template-columns: 1fr 1fr 1fr;">
+            <div>
+              <label class="form-label">Insurance Expiry</label>
+              <input type="date" name="insurance_expiry" id="vhInsExp" class="form-control">
+            </div>
+            <div>
+              <label class="form-label">PUC Expiry</label>
+              <input type="date" name="puc_expiry" id="vhPucExp" class="form-control">
+            </div>
+            <div>
+              <label class="form-label">RC / Fitness Expiry</label>
+              <input type="date" name="rc_expiry" id="vhRcExp" class="form-control">
+            </div>
+          </div>
+
+          <div class="grid gap-3" style="grid-template-columns: 1fr 1fr;">
+            <div>
+              <label class="form-label">Insurance Provider</label>
+              <input type="text" name="insurance_provider" id="vhInsProv" class="form-control" placeholder="e.g. HDFC ERGO, Acko">
+            </div>
+            <div>
+              <label class="form-label">Policy Number</label>
+              <input type="text" name="insurance_policy_no" id="vhInsPol" class="form-control" placeholder="Optional">
+            </div>
+          </div>
+
+          <div class="grid gap-3" style="grid-template-columns: 1fr 1fr 1fr 1fr;">
+            <div>
+              <label class="form-label">Next Svc Date</label>
+              <input type="date" name="next_service_date" id="vhNextDate" class="form-control">
+            </div>
+            <div>
+              <label class="form-label">Next Svc KM</label>
+              <input type="number" min="0" name="next_service_km" id="vhNextKm" class="form-control">
+            </div>
+            <div>
+              <label class="form-label">Interval KM</label>
+              <input type="number" min="100" name="service_interval_km" id="vhIntKm" class="form-control" value="3000">
+            </div>
+            <div>
+              <label class="form-label">Interval Days</label>
+              <input type="number" min="15" name="service_interval_days" id="vhIntDays" class="form-control" value="180">
+            </div>
+          </div>
+
+          <div>
+            <label class="form-label">Notes</label>
+            <input type="text" name="notes" id="vhNotes" class="form-control" placeholder="Tyre pressure, engine oil grade, mechanic contact...">
+          </div>
+
+          <label class="flex items-center gap-2 text-sm">
+            <input type="checkbox" id="vhActive" checked style="accent-color:var(--accent-primary);">
+            <span>Active vehicle (include in expiry alerts)</span>
+          </label>
+
+          <div class="flex gap-2 mt-2">
+            <button type="button" id="delVehicleBtn" class="btn btn-danger" style="display:none;">Delete</button>
+            <button type="submit" class="btn btn-primary flex-1">Save Vehicle</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Log Service / Insurance / PUC Modal -->
+  <div id="serviceModal" class="modal-overlay" style="display:none;">
+    <div class="modal-content" style="max-width: 480px; width: 95%;">
+      <div class="modal-header">
+        <h3 class="modal-title">🔧 Log Service / Renewal</h3>
+        <button type="button" class="modal-close" onclick="document.getElementById('serviceModal').style.display='none'">&times;</button>
+      </div>
+      <div class="modal-body">
+        <form id="serviceForm" class="flex flex-col gap-3">
+          <input type="hidden" name="action" value="add_service">
+
+          <div class="grid gap-3" style="grid-template-columns: 1.2fr 1fr;">
+            <div>
+              <label class="form-label">Vehicle *</label>
+              <select name="vehicle_id" id="svVehicle" class="form-select" required>
+                {vehicles.map(v => (
+                  <option value={v.id}>{v.name}{v.reg_number ? ` (${v.reg_number})` : ''}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label class="form-label">Entry Type</label>
+              <select name="service_type" id="svType" class="form-select">
+                {Object.entries(SERVICE_META).map(([key, meta]) => (
+                  <option value={key}>{meta.icon} {meta.label}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div class="grid gap-3" style="grid-template-columns: 1fr 1fr 1fr;">
+            <div>
+              <label class="form-label">Date *</label>
+              <input type="date" name="service_date" id="svDate" class="form-control" required value={todayLocal}>
+            </div>
+            <div>
+              <label class="form-label">Odometer KM</label>
+              <input type="number" min="0" name="odometer_km" id="svKm" class="form-control">
+            </div>
+            <div>
+              <label class="form-label">Cost (₹)</label>
+              <input type="number" step="0.01" min="0" name="cost" id="svCost" class="form-control" value="0">
+            </div>
+          </div>
+
+          <div>
+            <label class="form-label">Garage / Service Center / Insurer</label>
+            <input type="text" name="garage_name" class="form-control" placeholder="e.g. Honda Authorized, Local Mechanic, Acko">
+          </div>
+
+          <div class="grid gap-3" style="grid-template-columns: 1fr 1fr;">
+            <div>
+              <label class="form-label" id="svNextDateLbl">Next Due / Expiry Date</label>
+              <input type="date" name="next_due_date" id="svNextDate" class="form-control">
+            </div>
+            <div>
+              <label class="form-label">Next Due KM</label>
+              <input type="number" min="0" name="next_due_km" id="svNextKm" class="form-control">
+            </div>
+          </div>
+
+          <div>
+            <label class="form-label">Notes</label>
+            <input type="text" name="notes" class="form-control" placeholder="Parts replaced, oil brand, policy note...">
+          </div>
+
+          <button type="submit" class="btn btn-primary mt-2">Save Log &amp; Update Reminders</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Quick Odometer Update Modal -->
+  <div id="odoModal" class="modal-overlay" style="display:none;">
+    <div class="modal-content modal-sm">
+      <div class="modal-header">
+        <h3 class="modal-title" id="odoModalTitle">🛣️ Update Odometer</h3>
+        <button type="button" class="modal-close" onclick="document.getElementById('odoModal').style.display='none'">&times;</button>
+      </div>
+      <div class="modal-body">
+        <form id="odoForm" class="flex flex-col gap-3">
+          <input type="hidden" name="action" value="update_odometer">
+          <input type="hidden" name="id" id="odoVehicleId" value="0">
+          <div>
+            <label class="form-label">Current Odometer Reading (km)</label>
+            <input type="number" min="0" name="current_km" id="odoKmInput" class="form-control" required>
+          </div>
+          <button type="submit" class="btn btn-primary">Update KM</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</Layout>
+
+<script>
+  const bootstrapEl = document.getElementById('vehiclesBootstrap');
+  if (bootstrapEl) {
+    const boot = JSON.parse(bootstrapEl.textContent || '{}');
+    const vehiclesMap = new Map<string, any>();
+    (boot.vehicles || []).forEach((v: any) => vehiclesMap.set(String(v.id), v));
+
+    function showModal(id: string) {
+      const el = document.getElementById(id);
+      if (el) el.style.display = 'flex';
+    }
+
+    document.querySelectorAll('.modal-overlay').forEach(ov => {
+      ov.addEventListener('click', (e) => {
+        if (e.target === ov) (ov as HTMLElement).style.display = 'none';
+      });
+    });
+
+    async function postVehicle(payload: Record<string, any>, btn: HTMLButtonElement | null, loadingText: string) {
+      const restore = (window as any).__setBtnLoading?.(btn, loadingText);
+      try {
+        const res = await fetch('/api/vehicles', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success !== false) {
+          (window as any).__startNavProgress?.();
+          window.location.reload();
+        } else {
+          restore?.();
+          alert(data.message || 'Operation failed.');
+        }
+      } catch {
+        restore?.();
+        alert('Network error. Please try again.');
+      }
+    }
+
+    const vehicleForm = document.getElementById('vehicleForm') as HTMLFormElement | null;
+    function openNewVehicle() {
+      vehicleForm?.reset();
+      document.getElementById('vehicleModalTitle')!.textContent = 'Add Vehicle';
+      (document.getElementById('vhId') as HTMLInputElement).value = '0';
+      (document.getElementById('vhIntKm') as HTMLInputElement).value = '3000';
+      (document.getElementById('vhIntDays') as HTMLInputElement).value = '180';
+      (document.getElementById('vhActive') as HTMLInputElement).checked = true;
+      document.getElementById('vehiclePresets')!.style.display = 'flex';
+      document.getElementById('delVehicleBtn')!.style.display = 'none';
+      showModal('vehicleModal');
+    }
+
+    document.getElementById('addVehicleBtn')?.addEventListener('click', openNewVehicle);
+    document.getElementById('emptyAddVehicleBtn')?.addEventListener('click', openNewVehicle);
+
+    document.querySelectorAll('.preset-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        (document.getElementById('vhType') as HTMLSelectElement).value = btn.getAttribute('data-type') || 'bike';
+        (document.getElementById('vhFuel') as HTMLSelectElement).value = btn.getAttribute('data-fuel') || 'petrol';
+        (document.getElementById('vhIntKm') as HTMLInputElement).value = btn.getAttribute('data-km') || '3000';
+        (document.getElementById('vhIntDays') as HTMLInputElement).value = btn.getAttribute('data-days') || '180';
+      });
+    });
+
+    document.querySelectorAll('.edit-vehicle-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const v = vehiclesMap.get(btn.getAttribute('data-id') || '');
+        if (!v || !vehicleForm) return;
+        vehicleForm.reset();
+        document.getElementById('vehicleModalTitle')!.textContent = 'Edit Vehicle';
+        document.getElementById('vehiclePresets')!.style.display = 'none';
+        (document.getElementById('vhId') as HTMLInputElement).value = String(v.id);
+        (document.getElementById('vhName') as HTMLInputElement).value = v.name || '';
+        (document.getElementById('vhReg') as HTMLInputElement).value = v.reg_number || '';
+        (document.getElementById('vhType') as HTMLSelectElement).value = v.vehicle_type || 'bike';
+        (document.getElementById('vhFuel') as HTMLSelectElement).value = v.fuel_type || 'petrol';
+        (document.getElementById('vhKm') as HTMLInputElement).value = String(v.current_km ?? 0);
+        (document.getElementById('vhInsExp') as HTMLInputElement).value = v.insurance_expiry || '';
+        (document.getElementById('vhPucExp') as HTMLInputElement).value = v.puc_expiry || '';
+        (document.getElementById('vhRcExp') as HTMLInputElement).value = v.rc_expiry || '';
+        (document.getElementById('vhInsProv') as HTMLInputElement).value = v.insurance_provider || '';
+        (document.getElementById('vhInsPol') as HTMLInputElement).value = v.insurance_policy_no || '';
+        (document.getElementById('vhNextDate') as HTMLInputElement).value = v.next_service_date || '';
+        (document.getElementById('vhNextKm') as HTMLInputElement).value = v.next_service_km ?? '';
+        (document.getElementById('vhIntKm') as HTMLInputElement).value = String(v.service_interval_km ?? 3000);
+        (document.getElementById('vhIntDays') as HTMLInputElement).value = String(v.service_interval_days ?? 180);
+        (document.getElementById('vhNotes') as HTMLInputElement).value = v.notes || '';
+        (document.getElementById('vhActive') as HTMLInputElement).checked = v.active == 1;
+        document.getElementById('delVehicleBtn')!.style.display = 'inline-flex';
+        showModal('vehicleModal');
+      });
+    });
+
+    vehicleForm?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const payload: Record<string, any> = Object.fromEntries(new FormData(vehicleForm).entries());
+      payload.active = (document.getElementById('vhActive') as HTMLInputElement).checked ? 1 : 0;
+      const btn = vehicleForm.querySelector('button[type="submit"]') as HTMLButtonElement | null;
+      postVehicle(payload, btn, 'Saving...');
+    });
+
+    document.getElementById('delVehicleBtn')?.addEventListener('click', () => {
+      if (!confirm('Delete this vehicle and ALL its service / renewal logs?')) return;
+      const id = (document.getElementById('vhId') as HTMLInputElement).value;
+      postVehicle({ action: 'delete_vehicle', id }, document.getElementById('delVehicleBtn') as HTMLButtonElement, '...');
+    });
+
+    // Quick Odometer Modal
+    document.querySelectorAll('.odo-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        (document.getElementById('odoVehicleId') as HTMLInputElement).value = btn.getAttribute('data-id') || '0';
+        (document.getElementById('odoKmInput') as HTMLInputElement).value = btn.getAttribute('data-km') || '0';
+        document.getElementById('odoModalTitle')!.textContent = `🛣️ ${btn.getAttribute('data-name') || 'Vehicle'} KM`;
+        showModal('odoModal');
+      });
+    });
+
+    document.getElementById('odoForm')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const frm = e.target as HTMLFormElement;
+      const payload = Object.fromEntries(new FormData(frm).entries());
+      postVehicle(payload, frm.querySelector('button[type="submit"]') as HTMLButtonElement | null, 'Updating...');
+    });
+
+    // Service / Renewal Modal
+    const svVehicle = document.getElementById('svVehicle') as HTMLSelectElement | null;
+    const svType = document.getElementById('svType') as HTMLSelectElement | null;
+    const svDate = document.getElementById('svDate') as HTMLInputElement | null;
+    const svKm = document.getElementById('svKm') as HTMLInputElement | null;
+    const svNextDate = document.getElementById('svNextDate') as HTMLInputElement | null;
+    const svNextKm = document.getElementById('svNextKm') as HTMLInputElement | null;
+    const svNextDateLbl = document.getElementById('svNextDateLbl') as HTMLLabelElement | null;
+
+    function addDays(iso: string, days: number): string {
+      const dt = new Date(`${iso}T00:00:00Z`);
+      if (isNaN(dt.getTime())) return '';
+      dt.setUTCDate(dt.getUTCDate() + days);
+      return dt.toISOString().slice(0, 10);
+    }
+
+    function prefillServiceDefaults() {
+      const v = vehiclesMap.get(svVehicle?.value || '');
+      if (!v) return;
+      const type = svType?.value || 'regular';
+      if (svKm) svKm.value = String(v.current_km || 0);
+      const baseDate = svDate?.value || boot.todayLocal;
+      if (type === 'insurance') {
+        if (svNextDateLbl) svNextDateLbl.textContent = 'New Insurance Expiry';
+        if (svNextDate) svNextDate.value = addDays(baseDate, 365);
+        if (svNextKm) svNextKm.value = '';
+      } else if (type === 'puc') {
+        if (svNextDateLbl) svNextDateLbl.textContent = 'New PUC Expiry';
+        if (svNextDate) svNextDate.value = addDays(baseDate, 180);
+        if (svNextKm) svNextKm.value = '';
+      } else if (type === 'regular' || type === 'oil') {
+        if (svNextDateLbl) svNextDateLbl.textContent = 'Next Service Date';
+        if (svNextDate) svNextDate.value = addDays(baseDate, Number(v.service_interval_days) || 180);
+        if (svNextKm) svNextKm.value = String((Number(svKm?.value || v.current_km) || 0) + (Number(v.service_interval_km) || 3000));
+      } else {
+        if (svNextDateLbl) svNextDateLbl.textContent = 'Next Due Date (Optional)';
+      }
+    }
+
+    document.getElementById('openServiceBtn')?.addEventListener('click', () => {
+      prefillServiceDefaults();
+      showModal('serviceModal');
+    });
+    document.querySelectorAll('.quick-service-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (svVehicle) svVehicle.value = btn.getAttribute('data-id') || '';
+        prefillServiceDefaults();
+        showModal('serviceModal');
+      });
+    });
+    svVehicle?.addEventListener('change', prefillServiceDefaults);
+    svType?.addEventListener('change', prefillServiceDefaults);
+
+    document.getElementById('serviceForm')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const frm = e.target as HTMLFormElement;
+      const payload = Object.fromEntries(new FormData(frm).entries());
+      postVehicle(payload, frm.querySelector('button[type="submit"]') as HTMLButtonElement | null, 'Saving...');
+    });
+
+    document.querySelectorAll('.del-service-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (!confirm('Delete this service / renewal log?')) return;
+        postVehicle({ action: 'delete_service', id: btn.getAttribute('data-id') }, btn as HTMLButtonElement, '...');
+      });
+    });
+
+    // Download .ics reminder for nearest upcoming date on vehicle
+    document.querySelectorAll('.ics-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const v = vehiclesMap.get(btn.getAttribute('data-id') || '');
+        if (!v) return;
+        const candidates = [
+          { label: 'Insurance Expiry', date: v.insurance_expiry },
+          { label: 'PUC Expiry', date: v.puc_expiry },
+          { label: 'RC Expiry', date: v.rc_expiry },
+          { label: 'Next Service', date: v.next_service_date },
+        ].filter(c => Boolean(c.date)).sort((a, b) => a.date.localeCompare(b.date));
+
+        if (candidates.length === 0) {
+          alert('Add an Insurance, PUC, RC, or Next Service date first.');
+          return;
+        }
+        const pick = candidates[0];
+        const dtClean = pick.date.replace(/-/g, '') + 'T090000';
+        const cleanTitle = `${v.name} ${pick.label}`.replace(/[\r\n,;]/g, ' ');
+        const ics = [
+          'BEGIN:VCALENDAR',
+          'VERSION:2.0',
+          'PRODID:-//MyDashboard//VehicleTracker//EN',
+          'BEGIN:VEVENT',
+          `UID:veh-${v.id}-${pick.date}@mydashboard.co.in`,
+          `DTSTART:${dtClean}`,
+          `SUMMARY:${cleanTitle}`,
+          `DESCRIPTION:${String(v.reg_number || '').replace(/[\r\n,;]/g, ' ')}`,
+          'END:VEVENT',
+          'END:VCALENDAR',
+        ].join('\r\n');
+        const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${String(v.name || 'vehicle').toLowerCase().replace(/\s+/g, '-')}-reminder.ics`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      });
+    });
+
+    // Search & Filters
+    const vehicleSearch = document.getElementById('vehicleSearch') as HTMLInputElement | null;
+    const typeFilter = document.getElementById('typeFilter') as HTMLSelectElement | null;
+    function filterVehicles() {
+      const q = (vehicleSearch?.value || '').trim().toLowerCase();
+      const t = typeFilter?.value || '';
+      document.querySelectorAll('.vehicle-card').forEach(card => {
+        const el = card as HTMLElement;
+        const matchQ = !q || (el.dataset.search || '').includes(q);
+        const matchT = !t || el.dataset.type === t;
+        el.style.display = matchQ && matchT ? 'flex' : 'none';
+      });
+    }
+    vehicleSearch?.addEventListener('input', filterVehicles);
+    typeFilter?.addEventListener('change', filterVehicles);
+
+    const logVehicleFilter = document.getElementById('logVehicleFilter') as HTMLSelectElement | null;
+    logVehicleFilter?.addEventListener('change', () => {
+      const vid = logVehicleFilter.value;
+      document.querySelectorAll('.service-log-row').forEach(row => {
+        const el = row as HTMLElement;
+        el.style.display = !vid || el.dataset.vehicleId === vid ? '' : 'none';
+      });
+    });
+  }
+</script>
+
+<style>
+  .vehicle-card {
+    transition: transform 0.2s, box-shadow 0.2s;
+  }
+  .vehicle-card:hover {
+    transform: translateY(-2px);
+  }
+  .alert-panel {
+    border-color: rgba(245, 158, 11, 0.45);
+    background: rgba(245, 158, 11, 0.05);
+  }
+  .alert-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    padding: 0.6rem 0.75rem;
+    border-radius: var(--radius-sm);
+    background: var(--bg-base);
+    border: 1px solid var(--border-color);
+  }
+  .urgency-overdue {
+    border-color: rgba(244, 63, 94, 0.45);
+  }
+  .status-box {
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    padding: 0.5rem 0.6rem;
+  }
+  .status-pill {
+    font-size: 0.64rem;
+    font-weight: 800;
+    padding: 0.14rem 0.45rem;
+    border-radius: 999px;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+  }
+  .badge-overdue {
+    background: rgba(244, 63, 94, 0.18);
+    color: var(--accent-danger);
+  }
+  .badge-soon {
+    background: rgba(245, 158, 11, 0.18);
+    color: var(--accent-warning);
+  }
+  .badge-ok {
+    background: rgba(16, 185, 129, 0.16);
+    color: var(--accent-success);
+  }
+  .badge-muted {
+    background: rgba(148, 163, 184, 0.15);
+    color: var(--text-muted);
+  }
+</style>

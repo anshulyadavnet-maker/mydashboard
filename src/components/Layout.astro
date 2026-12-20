@@ -97,7 +97,10 @@ const isPagesDev = Astro.url.hostname.endsWith('pages.dev');
             tuition: '/tuition',
             rent: '/rent',
             subscriptions: '/subscriptions',
-            habits: '/habits'
+            habits: '/habits',
+            vehicles: '/vehicles',
+            udhar: '/udhar',
+            warranty: '/warranty'
           };
           const target = urlMap[defaultApp];
           if (target) {
@@ -172,12 +175,15 @@ const isPagesDev = Astro.url.hostname.endsWith('pages.dev');
         rent: { name: 'Rent', desktopName: 'Rent', icon: '🏠', href: '/rent' },
         subscriptions: { name: 'Subs', desktopName: 'Subscriptions', icon: '💳', href: '/subscriptions' },
         habits: { name: 'Habits', desktopName: 'Habits', icon: '⚡', href: '/habits' },
+        vehicles: { name: 'Vehicles', desktopName: 'Vehicles', icon: '🚗', href: '/vehicles' },
+        udhar: { name: 'Udhar', desktopName: 'Udhar/EMI', icon: '🤝', href: '/udhar' },
+        warranty: { name: 'Warranty', desktopName: 'Warranty', icon: '🛡️', href: '/warranty' },
         login: { name: 'Login', desktopName: 'Login', icon: '👤', href: '/login' }
       };
 
       function getAllowedKeys(loggedIn) {
         return loggedIn
-          ? ['home', 'milk', 'newspaper', 'expenses', 'notes', 'passwords', 'calculator', 'age-calculator', 'cylinder', 'tuition', 'rent', 'subscriptions', 'habits']
+          ? ['home', 'milk', 'newspaper', 'expenses', 'notes', 'passwords', 'calculator', 'age-calculator', 'cylinder', 'tuition', 'rent', 'subscriptions', 'habits', 'vehicles', 'udhar', 'warranty']
           : ['home', 'calculator', 'age-calculator', 'login'];
       }
 
@@ -276,6 +282,9 @@ const isPagesDev = Astro.url.hostname.endsWith('pages.dev');
             <option value="rent">Rent Ledger</option>
             <option value="subscriptions">Subscription Tracker</option>
             <option value="habits">Habit Tracker</option>
+            <option value="vehicles">Vehicle Service / Insurance / PUC</option>
+            <option value="udhar">Udhar &amp; EMI Tracker</option>
+            <option value="warranty">Warranty &amp; Expiry Tracker</option>
           </select>
           <span class="text-xs text-muted mt-1" style="display:block;">The app will load this page automatically when visited.</span>
         </div>

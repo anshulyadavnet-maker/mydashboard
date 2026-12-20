@@ -1,4 +1,6 @@
 import type { D1Database } from '@cloudflare/workers-types';
+import { getMonthColorForDate } from './noteColors';
+import { getWeekdayColorForDate } from './expenseColors';
 
 export const SUPPORTED_SYNC_TOOLS = [
   'notes',
@@ -10,6 +12,9 @@ export const SUPPORTED_SYNC_TOOLS = [
   'tuition',
   'rent',
   'subscriptions',
+  'vehicles',
+  'udhar',
+  'warranty',
 ] as const;
 
 export type SyncTool = (typeof SUPPORTED_SYNC_TOOLS)[number];
@@ -100,7 +105,7 @@ export async function getSyncItems(
         user_id: Number(r.user_id),
         title: r.title ?? '',
         content: r.content ?? '',
-        color: r.color || '#ffffff',
+        color: getMonthColorForDate(r.updated_at || r.created_at),
         tags: r.tags_csv
           ? String(r.tags_csv)
               .split(',')
@@ -130,7 +135,7 @@ export async function getSyncItems(
         category: r.category ?? '',
         note: r.note ?? '',
         expense_date: r.expense_date,
-        color: r.color || '#ffffff',
+        color: getWeekdayColorForDate(r.expense_date),
         created_at: r.created_at ?? null,
         updated_at: pickUpdatedAt(r),
       }));
@@ -560,6 +565,178 @@ export async function getSyncItems(
         created_at: s.created_at ?? null,
         updated_at: pickUpdatedAt(s),
         payments: paysBySub.get(Number(s.id)) || [],
+      }));
+      break;
+    }
+
+    case 'vehicles': {
+      const [vehiclesRes, servicesRes] = await Promise.all([
+        db
+          .prepare('SELECT * FROM vehicles WHERE user_id = ? ORDER BY active DESC, name ASC, id ASC')
+          .bind(userId)
+          .all(),
+        db
+          .prepare(
+            `SELECT s.*
+             FROM vehicle_services s
+             JOIN vehicles v ON s.vehicle_id = v.id
+             WHERE v.user_id = ?
+             ORDER BY s.service_date DESC, s.id DESC`
+          )
+          .bind(userId)
+          .all(),
+      ]);
+
+      const servicesByVehicle = groupByParent(servicesRes.results as any[], 'vehicle_id', (s) => ({
+        id: Number(s.id),
+        vehicle_id: Number(s.vehicle_id),
+        service_type: s.service_type || 'regular',
+        service_date: s.service_date,
+        odometer_km: s.odometer_km !== null && s.odometer_km !== undefined ? Number(s.odometer_km) : null,
+        cost: Number(s.cost ?? 0),
+        garage_name: s.garage_name ?? '',
+        next_due_km: s.next_due_km !== null && s.next_due_km !== undefined ? Number(s.next_due_km) : null,
+        next_due_date: s.next_due_date ?? null,
+        notes: s.notes ?? '',
+        created_at: s.created_at ?? null,
+        updated_at: pickUpdatedAt(s),
+      }));
+
+      items = (vehiclesRes.results as any[]).map((v) => ({
+        id: Number(v.id),
+        user_id: Number(v.user_id),
+        name: v.name ?? '',
+        vehicle_type: v.vehicle_type || 'bike',
+        reg_number: v.reg_number ?? '',
+        fuel_type: v.fuel_type || 'petrol',
+        current_km: Number(v.current_km ?? 0),
+        service_interval_km: Number(v.service_interval_km ?? 3000),
+        service_interval_days: Number(v.service_interval_days ?? 180),
+        next_service_km: v.next_service_km !== null && v.next_service_km !== undefined ? Number(v.next_service_km) : null,
+        next_service_date: v.next_service_date ?? null,
+        insurance_provider: v.insurance_provider ?? '',
+        insurance_policy_no: v.insurance_policy_no ?? '',
+        insurance_expiry: v.insurance_expiry ?? null,
+        puc_expiry: v.puc_expiry ?? null,
+        rc_expiry: v.rc_expiry ?? null,
+        active: Number(v.active ?? 1),
+        notes: v.notes ?? '',
+        created_at: v.created_at ?? null,
+        updated_at: pickUpdatedAt(v),
+        services: servicesByVehicle.get(Number(v.id)) || [],
+      }));
+      break;
+    }
+
+    case 'udhar': {
+      const [udharRes, udharPayRes, emiRes, emiPayRes] = await Promise.all([
+        db.prepare('SELECT * FROM udhar_entries WHERE user_id = ? ORDER BY id DESC').bind(userId).all(),
+        db
+          .prepare(
+            `SELECT p.* FROM udhar_payments p
+             JOIN udhar_entries e ON p.entry_id = e.id
+             WHERE e.user_id = ?
+             ORDER BY p.payment_date DESC, p.id DESC`
+          )
+          .bind(userId)
+          .all(),
+        db.prepare('SELECT * FROM emi_loans WHERE user_id = ? ORDER BY id DESC').bind(userId).all(),
+        db
+          .prepare(
+            `SELECT p.* FROM emi_payments p
+             JOIN emi_loans l ON p.loan_id = l.id
+             WHERE l.user_id = ?
+             ORDER BY p.paid_date DESC, p.id DESC`
+          )
+          .bind(userId)
+          .all(),
+      ]);
+
+      const udharPayMap = groupByParent(udharPayRes.results as any[], 'entry_id', (p) => ({
+        id: Number(p.id),
+        entry_id: Number(p.entry_id),
+        amount: Number(p.amount ?? 0),
+        payment_date: p.payment_date,
+        payment_mode: p.payment_mode || 'UPI',
+        note: p.note ?? '',
+        created_at: p.created_at ?? null,
+        updated_at: pickUpdatedAt(p),
+      }));
+
+      const emiPayMap = groupByParent(emiPayRes.results as any[], 'loan_id', (p) => ({
+        id: Number(p.id),
+        loan_id: Number(p.loan_id),
+        amount: Number(p.amount ?? 0),
+        paid_date: p.paid_date,
+        installment_no: p.installment_no !== null && p.installment_no !== undefined ? Number(p.installment_no) : null,
+        note: p.note ?? '',
+        created_at: p.created_at ?? null,
+        updated_at: pickUpdatedAt(p),
+      }));
+
+      const udharItems = (udharRes.results as any[]).map((e) => ({
+        id: Number(e.id),
+        user_id: Number(e.user_id),
+        record_type: 'udhar',
+        direction: e.direction || 'lent',
+        person_name: e.person_name ?? '',
+        phone: e.phone ?? '',
+        principal: Number(e.principal ?? 0),
+        due_date: e.due_date ?? null,
+        status: e.status || 'open',
+        notes: e.notes ?? '',
+        created_at: e.created_at ?? null,
+        updated_at: pickUpdatedAt(e),
+        payments: udharPayMap.get(Number(e.id)) || [],
+      }));
+
+      const emiItems = (emiRes.results as any[]).map((l) => ({
+        id: Number(l.id),
+        user_id: Number(l.user_id),
+        record_type: 'emi',
+        loan_name: l.loan_name ?? '',
+        lender: l.lender ?? '',
+        principal: Number(l.principal ?? 0),
+        interest_rate: Number(l.interest_rate ?? 0),
+        emi_amount: Number(l.emi_amount ?? 0),
+        total_months: Number(l.total_months ?? 12),
+        paid_months: Number(l.paid_months ?? 0),
+        due_day: Number(l.due_day ?? 5),
+        start_date: l.start_date ?? null,
+        active: Number(l.active ?? 1),
+        notes: l.notes ?? '',
+        created_at: l.created_at ?? null,
+        updated_at: pickUpdatedAt(l),
+        payments: emiPayMap.get(Number(l.id)) || [],
+      }));
+
+      items = [...udharItems, ...emiItems];
+      break;
+    }
+
+    case 'warranty': {
+      const res = await db
+        .prepare('SELECT * FROM warranty_items WHERE user_id = ? ORDER BY expiry_date ASC, id DESC')
+        .bind(userId)
+        .all();
+
+      items = (res.results as any[]).map((w) => ({
+        id: Number(w.id),
+        user_id: Number(w.user_id),
+        item_name: w.item_name ?? '',
+        category: w.category || 'appliance',
+        brand: w.brand ?? '',
+        model_or_ref: w.model_or_ref ?? '',
+        purchase_date: w.purchase_date ?? null,
+        expiry_date: w.expiry_date,
+        purchase_price: Number(w.purchase_price ?? 0),
+        seller: w.seller ?? '',
+        service_contact: w.service_contact ?? '',
+        remind_days: Number(w.remind_days ?? 30),
+        status: w.status || 'active',
+        notes: w.notes ?? '',
+        created_at: w.created_at ?? null,
+        updated_at: pickUpdatedAt(w),
       }));
       break;
     }

@@ -398,3 +398,128 @@ CREATE TABLE IF NOT EXISTS habit_logs (
 
 CREATE INDEX IF NOT EXISTS idx_habits_user ON habits(user_id);
 CREATE INDEX IF NOT EXISTS idx_habit_logs_habit_date ON habit_logs(habit_id, log_date);
+
+-- Vehicle Service / Insurance / PUC Tracker Tables
+CREATE TABLE IF NOT EXISTS vehicles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  vehicle_type TEXT CHECK(vehicle_type IN ('bike', 'scooter', 'car', 'ev', 'other')) DEFAULT 'bike',
+  reg_number TEXT DEFAULT '',
+  fuel_type TEXT CHECK(fuel_type IN ('petrol', 'diesel', 'cng', 'electric', 'hybrid')) DEFAULT 'petrol',
+  current_km INTEGER DEFAULT 0,
+  service_interval_km INTEGER DEFAULT 3000,
+  service_interval_days INTEGER DEFAULT 180,
+  next_service_km INTEGER,
+  next_service_date TEXT,
+  insurance_provider TEXT DEFAULT '',
+  insurance_policy_no TEXT DEFAULT '',
+  insurance_expiry TEXT,
+  puc_expiry TEXT,
+  rc_expiry TEXT,
+  active INTEGER DEFAULT 1,
+  notes TEXT DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS vehicle_services (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  vehicle_id INTEGER NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
+  service_type TEXT CHECK(service_type IN ('regular', 'oil', 'tyre', 'battery', 'repair', 'insurance', 'puc', 'wash', 'other')) DEFAULT 'regular',
+  service_date TEXT NOT NULL,
+  odometer_km INTEGER,
+  cost REAL NOT NULL DEFAULT 0,
+  garage_name TEXT DEFAULT '',
+  next_due_km INTEGER,
+  next_due_date TEXT,
+  notes TEXT DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_vehicles_user ON vehicles(user_id);
+CREATE INDEX IF NOT EXISTS idx_vehicle_services_vehicle_date ON vehicle_services(vehicle_id, service_date);
+
+-- Udhar & EMI Tracker Tables
+CREATE TABLE IF NOT EXISTS udhar_entries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  direction TEXT CHECK(direction IN ('lent', 'borrowed')) DEFAULT 'lent',
+  person_name TEXT NOT NULL,
+  phone TEXT DEFAULT '',
+  principal REAL NOT NULL DEFAULT 0,
+  due_date TEXT,
+  status TEXT CHECK(status IN ('open', 'settled')) DEFAULT 'open',
+  notes TEXT DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS udhar_payments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  entry_id INTEGER NOT NULL REFERENCES udhar_entries(id) ON DELETE CASCADE,
+  amount REAL NOT NULL,
+  payment_date TEXT NOT NULL,
+  payment_mode TEXT DEFAULT 'UPI',
+  note TEXT DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS emi_loans (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  loan_name TEXT NOT NULL,
+  lender TEXT DEFAULT '',
+  principal REAL NOT NULL DEFAULT 0,
+  interest_rate REAL DEFAULT 0,
+  emi_amount REAL NOT NULL DEFAULT 0,
+  total_months INTEGER NOT NULL DEFAULT 12,
+  paid_months INTEGER NOT NULL DEFAULT 0,
+  due_day INTEGER DEFAULT 5,
+  start_date TEXT,
+  active INTEGER DEFAULT 1,
+  notes TEXT DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS emi_payments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  loan_id INTEGER NOT NULL REFERENCES emi_loans(id) ON DELETE CASCADE,
+  amount REAL NOT NULL,
+  paid_date TEXT NOT NULL,
+  installment_no INTEGER,
+  note TEXT DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_udhar_entries_user ON udhar_entries(user_id);
+CREATE INDEX IF NOT EXISTS idx_udhar_payments_entry ON udhar_payments(entry_id);
+CREATE INDEX IF NOT EXISTS idx_emi_loans_user ON emi_loans(user_id);
+CREATE INDEX IF NOT EXISTS idx_emi_payments_loan ON emi_payments(loan_id);
+
+-- Warranty & Expiry Tracker Table
+CREATE TABLE IF NOT EXISTS warranty_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  item_name TEXT NOT NULL,
+  category TEXT CHECK(category IN ('appliance', 'electronics', 'amc', 'document', 'insurance', 'membership', 'other')) DEFAULT 'appliance',
+  brand TEXT DEFAULT '',
+  model_or_ref TEXT DEFAULT '',
+  purchase_date TEXT,
+  expiry_date TEXT NOT NULL,
+  purchase_price REAL DEFAULT 0,
+  seller TEXT DEFAULT '',
+  service_contact TEXT DEFAULT '',
+  remind_days INTEGER DEFAULT 30,
+  status TEXT CHECK(status IN ('active', 'claimed', 'renewed', 'archived')) DEFAULT 'active',
+  notes TEXT DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_warranty_items_user ON warranty_items(user_id);
+CREATE INDEX IF NOT EXISTS idx_warranty_items_expiry ON warranty_items(user_id, expiry_date);

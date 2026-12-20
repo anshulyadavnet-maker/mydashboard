@@ -188,6 +188,57 @@ const TOOLS: Tool[] = [
       'Analyze habit consistency via a GitHub-style activity contribution grid',
       'Track current streak vs. longest historic streak statistics'
     ]
+  },
+  {
+    id: 'vehicles',
+    name: 'Vehicle Service Tracker',
+    desc: 'Track bike & car service, odometer km, insurance, PUC, and RC expiry alerts.',
+    href: '/vehicles',
+    icon: '🚗',
+    color: '#f97316',
+    requiresLogin: true,
+    isUpcoming: false,
+    defaultOrder: 13,
+    features: [
+      'Manage multiple bikes, scooters, cars, and EVs with registration numbers',
+      'Color-coded expiry alerts for Insurance, PUC, RC, and scheduled service',
+      'Log servicing, oil changes, tyres, battery, and repairs with auto-updated reminders',
+      'Track yearly and lifetime maintenance cost per vehicle'
+    ]
+  },
+  {
+    id: 'udhar',
+    name: 'Udhar & EMI Tracker',
+    desc: 'Track personal lending/borrowing (Len-Den), repayments, and active loan EMIs.',
+    href: '/udhar',
+    icon: '🤝',
+    color: '#14b8a6',
+    requiresLogin: true,
+    isUpcoming: false,
+    defaultOrder: 14,
+    features: [
+      'Log money lent/borrowed with person names, phone numbers, and partial repayments',
+      'Send one-tap WhatsApp payment reminders',
+      'Track home, car/bike, and gadget EMIs with monthly due dates',
+      'Monitor remaining installments and payoff progress'
+    ]
+  },
+  {
+    id: 'warranty',
+    name: 'Warranty & Expiry Tracker',
+    desc: 'Track appliance warranties, AMC plans, and important document renewal dates.',
+    href: '/warranty',
+    icon: '🛡️',
+    color: '#6366f1',
+    requiresLogin: true,
+    isUpcoming: false,
+    defaultOrder: 15,
+    features: [
+      'Store purchase dates, bills metadata, brands, and service center contacts',
+      'Get 30-day color-coded countdown alerts before warranties or AMCs expire',
+      'Track Passport, Driving License, and Health Insurance renewal dates',
+      'Search all household appliances and renewals in one place'
+    ]
   }
 ];
 
@@ -396,7 +447,9 @@ const homeSchema = {
                     {tool.isUpcoming ? (
                       <span class="badge-sm badge-coming-soon">Upcoming</span>
                     ) : tool.requiresLogin ? (
-                      <span class="badge-sm badge-locked" title="Requires login">🔒 Lock</span>
+                      !loggedIn && (
+                        <a href="/login" class="badge-sm badge-locked" title="Login to use this tool">🔒 Login required</a>
+                      )
                     ) : (
                       <span class="badge-sm badge-free">Utility</span>
                     )}
@@ -641,6 +694,12 @@ const homeSchema = {
 
   .tool-title {
     font-weight: 700;
+    gap: 0.5rem;
+    align-items: flex-start;
+  }
+
+  .tool-status {
+    flex-shrink: 0;
   }
 
   .tool-desc {
@@ -667,6 +726,16 @@ const homeSchema = {
     background: rgba(240, 160, 64, 0.15);
     color: var(--accent-warning);
     border: 1px solid rgba(240, 160, 64, 0.2);
+    white-space: nowrap;
+    flex-shrink: 0;
+    text-decoration: none;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease;
+  }
+
+  .badge-locked:hover {
+    background: rgba(240, 160, 64, 0.28);
+    border-color: rgba(240, 160, 64, 0.5);
   }
 
   .badge-free {
@@ -874,9 +943,8 @@ const homeSchema = {
       return;
     }
 
-    // Check if it's the launch button
-    const launchBtn = target.closest('.btn-launch-tool');
-    if (launchBtn) {
+    // Check if it's the launch button or login-required badge
+    if (target.closest('.btn-launch-tool') || target.closest('.badge-locked')) {
       // Allow default link behavior
       return;
     }

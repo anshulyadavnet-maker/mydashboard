@@ -1,0 +1,1027 @@
+---
+import Layout from '../components/Layout.astro';
+import {
+  getDB,
+  getWarrantyItems,
+  recordToolUsageBackground,
+} from '../lib/db';
+import { getLocalDateString } from '../lib/milk';
+
+const user = Astro.locals.user;
+const isLoggedIn = !!user;
+const todayLocal = getLocalDateString();
+
+const CATEGORY_META: Record<string, { label: string; icon: string; color: string }> = {
+  appliance: { label: 'Appliance', icon: '🧊', color: '#6366f1' },
+  electronics: { label: 'Electronics', icon: '💻', color: '#2563eb' },
+  amc: { label: 'AMC Plan', icon: '🛠️', color: '#f97316' },
+  document: { label: 'Document', icon: '🪪', color: '#10b981' },
+  insurance: { label: 'Insurance', icon: '🏥', color: '#8b5cf6' },
+  membership: { label: 'Membership', icon: '🎟️', color: '#ec4899' },
+  other: { label: 'Other', icon: '📦', color: '#64748b' },
+};
+
+function formatDateDisplay(dStr: string | null | undefined): string {
+  if (!dStr) return '-';
+  const dt = new Date(`${dStr}T00:00:00Z`);
+  if (isNaN(dt.getTime())) return '-';
+  return dt.toLocaleDateString('en-IN', {
+    timeZone: 'UTC',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+function sanitizeTel(raw: string | null | undefined): string {
+  if (!raw) return '';
+  const cleaned = String(raw).replace(/[^\d+]/g, '');
+  return cleaned.length >= 6 ? cleaned : '';
+}
+
+type Urgency = 'overdue' | 'soon' | 'ok' | 'inactive';
+
+interface WarrantyRow {
+  item: any;
+  meta: { label: string; icon: string; color: string };
+  urgency: Urgency;
+  daysLeft: number | null;
+  badgeLabel: string;
+  progressPct: number | null;
+  telHref: string;
+}
+
+let rawItems: any[] = [];
+let rows: WarrantyRow[] = [];
+let alerts: WarrantyRow[] = [];
+
+let summary = {
+  activeCount: 0,
+  soonCount: 0,
+  expiredCount: 0,
+  totalValue: 0,
+};
+
+if (isLoggedIn) {
+  const db = getDB(Astro);
+  recordToolUsageBackground(Astro, db, user.userId, 'warranty');
+
+  rawItems = (await getWarrantyItems(db, user.userId)) as any[];
+  const todayMs = new Date(`${todayLocal}T00:00:00Z`).getTime();
+
+  for (const item of rawItems) {
+    const meta = CATEGORY_META[item.category] || CATEGORY_META.other;
+    const status = String(item.status || 'active');
+    const remindDays = Math.max(1, Number(item.remind_days) || 30);
+    const price = Number(item.purchase_price) || 0;
+
+    let daysLeft: number | null = null;
+    if (item.expiry_date) {
+      const expMs = new Date(`${item.expiry_date}T00:00:00Z`).getTime();
+      if (!isNaN(expMs)) {
+        daysLeft = Math.ceil((expMs - todayMs) / (1000 * 60 * 60 * 24));
+      }
+    }
+
+    let urgency: Urgency = 'ok';
+    let badgeLabel = 'ACTIVE';
+
+    if (status !== 'active') {
+      urgency = 'inactive';
+      badgeLabel = status.toUpperCase();
+    } else {
+      summary.activeCount += 1;
+      summary.totalValue += price;
+
+      if (daysLeft === null) {
+        urgency = 'ok';
+        badgeLabel = 'NO DATE';
+      } else if (daysLeft < 0) {
+        urgency = 'overdue';
+        badgeLabel = `EXPIRED ${Math.abs(daysLeft)}d`;
+        summary.expiredCount += 1;
+      } else if (daysLeft === 0) {
+        urgency = 'overdue';
+        badgeLabel = 'EXPIRES TODAY';
+        summary.expiredCount += 1;
+      } else if (daysLeft <= remindDays) {
+        urgency = 'soon';
+        badgeLabel = `${daysLeft}d left`;
+        summary.soonCount += 1;
+      } else if (daysLeft >= 365) {
+        urgency = 'ok';
+        badgeLabel = `${(daysLeft / 365).toFixed(1)}y left`;
+      } else {
+        urgency = 'ok';
+        badgeLabel = `${daysLeft}d left`;
+      }
+    }
+
+    let progressPct: number | null = null;
+    if (item.purchase_date && item.expiry_date) {
+      const startMs = new Date(`${item.purchase_date}T00:00:00Z`).getTime();
+      const endMs = new Date(`${item.expiry_date}T00:00:00Z`).getTime();
+      if (!isNaN(startMs) && !isNaN(endMs) && endMs > startMs) {
+        progressPct = Math.min(100, Math.max(0, Math.round(((todayMs - startMs) / (endMs - startMs)) * 100)));
+      }
+    }
+
+    const row: WarrantyRow = {
+      item,
+      meta,
+      urgency,
+      daysLeft,
+      badgeLabel,
+      progressPct,
+      telHref: sanitizeTel(item.service_contact),
+    };
+
+    rows.push(row);
+    if (urgency === 'overdue' || urgency === 'soon') {
+      alerts.push(row);
+    }
+  }
+
+  alerts.sort((a, b) => (a.daysLeft ?? 9999) - (b.daysLeft ?? 9999));
+}
+
+const warrantySchema = {
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "What can I track in Warranty & Expiry Tracker?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Track home appliance warranties (AC, fridge, washing machine), electronics (laptop, phone, TV), AMC plans (RO purifier, chimney), important documents (Passport, Driving License), health/term insurance, and memberships in one place."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "How do expiry alerts work?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Each item has its own customizable reminder window (default 30 days). Expired and soon-expiring items appear automatically in the priority alert banner with color-coded countdown badges."
+      }
+    }
+  ]
+};
+---
+<Layout
+  title="Warranty & Expiry Tracker | My Dashboard"
+  description="Track appliance warranties, electronics, AMC plans, Passport, Driving License, and Insurance renewal dates with countdown alerts and one-tap renewals."
+  keywords="warranty tracker, appliance warranty reminder, amc tracker, document expiry tracker, passport renewal alert, insurance expiry tracker"
+  schema={warrantySchema}
+  accentColor="#6366f1"
+>
+  {isLoggedIn ? (
+    <main class="container animate-fade-in pb-12">
+      <!-- Header -->
+      <div class="flex-between mb-4 flex-wrap gap-3">
+        <div>
+          <h1 class="h2 mb-1">🛡️ Warranty &amp; Expiry Tracker</h1>
+          <p class="text-muted text-sm">Track appliance warranties, AMCs, insurance, and document renewal dates before they expire.</p>
+        </div>
+        <button type="button" class="btn btn-primary" id="addWarrantyBtn">+ Add Warranty / Expiry</button>
+      </div>
+
+      <!-- Summary Strip -->
+      <div class="grid gap-3 mb-5" style="grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));">
+        <div class="glass-card p-3">
+          <span class="text-xs text-muted block">Active Items</span>
+          <strong class="h3 mb-0" style="color: var(--accent-primary);">{summary.activeCount}</strong>
+        </div>
+        <div class="glass-card p-3">
+          <span class="text-xs text-muted block">Expiring Soon</span>
+          <strong class="h3 mb-0" style="color: #d97706;">{summary.soonCount}</strong>
+        </div>
+        <div class="glass-card p-3">
+          <span class="text-xs text-muted block">Expired</span>
+          <strong class="h3 mb-0" style="color: var(--accent-danger);">{summary.expiredCount}</strong>
+        </div>
+        <div class="glass-card p-3">
+          <span class="text-xs text-muted block">Tracked Value</span>
+          <strong class="h3 mb-0">₹{summary.totalValue.toFixed(0)}</strong>
+        </div>
+      </div>
+
+      <!-- Priority Alerts Banner -->
+      {alerts.length > 0 && (
+        <section class="glass-card p-4 mb-5 alert-banner">
+          <div class="flex-between mb-2 flex-wrap gap-2">
+            <h2 class="h4 mb-0">⚠️ Upcoming &amp; Expired Renewals ({alerts.length})</h2>
+            <span class="text-xs text-muted">Sorted by soonest expiry</span>
+          </div>
+          <div class="flex flex-col gap-2">
+            {alerts.slice(0, 6).map((a) => (
+              <div class="alert-row flex-between flex-wrap gap-2">
+                <div class="flex items-center gap-2">
+                  <span>{a.meta.icon}</span>
+                  <div>
+                    <strong class="text-sm">{a.item.item_name}</strong>
+                    <span class="text-xs text-muted">
+                      {a.item.brand ? ` · ${a.item.brand}` : ''} · Exp: {formatDateDisplay(a.item.expiry_date)}
+                    </span>
+                  </div>
+                </div>
+                <div class="flex items-center gap-2">
+                  <span class={`status-pill ${a.urgency === 'overdue' ? 'badge-overdue' : 'badge-soon'}`}>
+                    {a.badgeLabel}
+                  </span>
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-secondary renew-item-btn"
+                    data-id={a.item.id}
+                  >
+                    Renew
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      <!-- Search & Filter Bar -->
+      {rows.length > 0 && (
+        <div class="glass-card p-3 mb-4">
+          <div class="flex gap-2 flex-wrap">
+            <input
+              type="text"
+              id="warrantySearch"
+              class="form-control flex-1"
+              style="min-width: 210px;"
+              placeholder="Search item, brand, model/serial, seller, or notes..."
+            >
+            <select id="categoryFilter" class="form-select" style="width: auto;">
+              <option value="">All Categories</option>
+              <option value="appliance">🧊 Appliance</option>
+              <option value="electronics">💻 Electronics</option>
+              <option value="amc">🛠️ AMC Plan</option>
+              <option value="document">🪪 Document</option>
+              <option value="insurance">🏥 Insurance</option>
+              <option value="membership">🎟️ Membership</option>
+              <option value="other">📦 Other</option>
+            </select>
+            <select id="statusFilter" class="form-select" style="width: auto;">
+              <option value="">All Status</option>
+              <option value="active">Active Only</option>
+              <option value="soon">Expiring Soon</option>
+              <option value="overdue">Expired</option>
+              <option value="inactive">Claimed / Archived</option>
+            </select>
+          </div>
+        </div>
+      )}
+
+      <!-- Items Grid -->
+      {rows.length === 0 ? (
+        <div class="glass-card p-8 text-center">
+          <div style="font-size: 2.6rem;" class="mb-2">🛡️</div>
+          <h3 class="h4 mb-1">No warranties or documents tracked yet</h3>
+          <p class="text-muted text-sm mb-4">
+            Save appliance warranties, AMC plans, Passport, Driving License, or Insurance dates so you never miss a renewal or warranty claim.
+          </p>
+          <button type="button" class="btn btn-primary" id="emptyAddWarrantyBtn">+ Add First Item</button>
+        </div>
+      ) : (
+        <div class="grid gap-4" id="warrantyGrid" style="grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));">
+          {rows.map(({ item, meta, urgency, badgeLabel, progressPct, telHref }) => {
+            const badgeCls =
+              urgency === 'overdue' ? 'badge-overdue' :
+              urgency === 'soon' ? 'badge-soon' :
+              urgency === 'inactive' ? 'badge-muted' : 'badge-ok';
+            const barColor =
+              urgency === 'overdue' ? '#ef4444' :
+              urgency === 'soon' ? '#f59e0b' : meta.color;
+            const searchBlob = `${item.item_name} ${item.brand} ${item.model_or_ref} ${item.seller} ${item.notes} ${meta.label}`.toLowerCase();
+
+            return (
+              <article
+                class="glass-card p-4 warranty-card flex flex-col justify-between gap-3"
+                style={`border-top: 4px solid ${urgency === 'inactive' ? '#64748b' : meta.color}; opacity: ${urgency === 'inactive' ? '0.72' : '1'};`}
+                data-search={searchBlob}
+                data-category={item.category}
+                data-urgency={urgency}
+                data-status={item.status}
+              >
+                <div>
+                  <div class="flex-between items-start gap-2 mb-2">
+                    <div class="flex items-start gap-2">
+                      <span class="cat-icon-box" style={`background:${meta.color}1a; color:${meta.color};`}>{meta.icon}</span>
+                      <div>
+                        <div class="text-xs font-semibold" style={`color:${meta.color};`}>{meta.label.toUpperCase()}</div>
+                        <h3 class="h4 mb-0" style="word-break: break-word;">{item.item_name}</h3>
+                        {(item.brand || item.model_or_ref) && (
+                          <div class="text-xs text-muted" style="word-break: break-word;">
+                            {item.brand}{item.brand && item.model_or_ref ? ' · ' : ''}{item.model_or_ref}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <span class={`status-pill ${badgeCls}`}>{badgeLabel}</span>
+                  </div>
+
+                  <div class="grid gap-2 mt-3" style="grid-template-columns: repeat(2, 1fr);">
+                    <div class="metric-box">
+                      <span class="text-xs text-muted block">Expiry / Renewal</span>
+                      <strong>{formatDateDisplay(item.expiry_date)}</strong>
+                    </div>
+                    <div class="metric-box">
+                      <span class="text-xs text-muted block">{item.purchase_date ? 'Purchased' : 'Value'}</span>
+                      <strong>
+                        {item.purchase_date
+                          ? formatDateDisplay(item.purchase_date)
+                          : (Number(item.purchase_price) > 0 ? `₹${Number(item.purchase_price).toFixed(0)}` : '-')}
+                      </strong>
+                    </div>
+                  </div>
+
+                  {progressPct !== null && (
+                    <div class="mt-3">
+                      <div class="progress-track">
+                        <div class="progress-fill" style={`width:${progressPct}%; background:${barColor};`}></div>
+                      </div>
+                      <div class="flex-between text-xs text-muted mt-1">
+                        <span>{progressPct}% elapsed</span>
+                        <span>Alert: {item.remind_days || 30}d before</span>
+                      </div>
+                    </div>
+                  )}
+
+                  <div class="meta-lines mt-3 text-xs text-muted flex flex-col gap-1">
+                    {item.purchase_date && Number(item.purchase_price) > 0 && (
+                      <div>💰 Price: <strong style="color: var(--text-primary);">₹{Number(item.purchase_price).toFixed(0)}</strong></div>
+                    )}
+                    {item.seller && <div>🏪 Store / Issuer: {item.seller}</div>}
+                    {item.service_contact && (
+                      <div>
+                        📞 Support:{' '}
+                        {telHref ? (
+                          <a href={`tel:${telHref}`} class="contact-link">{item.service_contact}</a>
+                        ) : (
+                          <span>{item.service_contact}</span>
+                        )}
+                      </div>
+                    )}
+                    {item.notes && <div style="word-break: break-word;">📝 {item.notes}</div>}
+                  </div>
+                </div>
+
+                <div class="flex gap-2 flex-wrap pt-2" style="border-top: 1px solid var(--border-color);">
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-primary flex-1 renew-item-btn"
+                    data-id={item.id}
+                  >
+                    ↻ Renew
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-secondary edit-item-btn"
+                    data-id={item.id}
+                  >
+                    Edit
+                  </button>
+                  {item.status === 'active' ? (
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-secondary status-item-btn"
+                      data-id={item.id}
+                      data-next-status="archived"
+                      title="Mark archived"
+                    >
+                      Archive
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-secondary status-item-btn"
+                      data-id={item.id}
+                      data-next-status="active"
+                      title="Restore active"
+                    >
+                      Activate
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-danger delete-item-btn"
+                    data-id={item.id}
+                    data-name={item.item_name}
+                    title="Delete item"
+                  >
+                    🗑️
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      <div id="noFilterMatch" class="glass-card p-6 text-center mt-4" style="display: none;">
+        <p class="text-muted text-sm mb-2">No items match your current search or filter.</p>
+        <button type="button" class="btn btn-sm btn-secondary" id="clearFiltersBtn">Clear Filters</button>
+      </div>
+
+      <!-- Add / Edit Modal -->
+      <div id="warrantyModal" class="modal-overlay" style="display: none;">
+        <div class="modal-content" style="max-width: 560px;">
+          <div class="modal-header">
+            <h3 class="modal-title" id="warrantyModalTitle">Add Warranty / Expiry</h3>
+            <button type="button" class="modal-close" id="closeWarrantyModalBtn">&times;</button>
+          </div>
+          <form id="warrantyForm" class="modal-body space-y-3">
+            <input type="hidden" id="wId" value="0">
+
+            <!-- Quick Presets -->
+            <div id="presetStrip">
+              <span class="text-xs text-muted block mb-1">Quick presets:</span>
+              <div class="flex gap-1 flex-wrap">
+                <button type="button" class="preset-chip" data-preset="ac">❄️ AC</button>
+                <button type="button" class="preset-chip" data-preset="fridge">🧊 Fridge</button>
+                <button type="button" class="preset-chip" data-preset="laptop">💻 Laptop</button>
+                <button type="button" class="preset-chip" data-preset="phone">📱 Phone</button>
+                <button type="button" class="preset-chip" data-preset="ro">💧 RO AMC</button>
+                <button type="button" class="preset-chip" data-preset="passport">🛂 Passport</button>
+                <button type="button" class="preset-chip" data-preset="dl">🪪 License</button>
+                <button type="button" class="preset-chip" data-preset="health">🏥 Health Ins.</button>
+              </div>
+            </div>
+
+            <div class="grid gap-3" style="grid-template-columns: 1.5fr 1fr;">
+              <div>
+                <label class="form-label" for="wName">Item / Document Name *</label>
+                <input type="text" id="wName" class="form-control" placeholder="e.g., LG Split AC 1.5T" required>
+              </div>
+              <div>
+                <label class="form-label" for="wCategory">Category</label>
+                <select id="wCategory" class="form-select">
+                  <option value="appliance">Appliance</option>
+                  <option value="electronics">Electronics</option>
+                  <option value="amc">AMC Plan</option>
+                  <option value="document">Document</option>
+                  <option value="insurance">Insurance</option>
+                  <option value="membership">Membership</option>
+                  <option value="other">Other</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="grid gap-3" style="grid-template-columns: 1fr 1fr;">
+              <div>
+                <label class="form-label" for="wBrand">Brand / Issuer</label>
+                <input type="text" id="wBrand" class="form-control" placeholder="e.g., LG, Samsung, HDFC Ergo">
+              </div>
+              <div>
+                <label class="form-label" for="wRef">Model / Serial / Policy No.</label>
+                <input type="text" id="wRef" class="form-control" placeholder="e.g., S/N 12345 or Policy #">
+              </div>
+            </div>
+
+            <div class="grid gap-3" style="grid-template-columns: 1fr 1fr;">
+              <div>
+                <label class="form-label" for="wPurchaseDate">Purchase / Issue Date</label>
+                <input type="date" id="wPurchaseDate" class="form-control">
+              </div>
+              <div>
+                <label class="form-label" for="wExpiryDate">Expiry / Renewal Date *</label>
+                <input type="date" id="wExpiryDate" class="form-control" required>
+              </div>
+            </div>
+
+            <div class="grid gap-3" style="grid-template-columns: 1fr 1fr 1fr;">
+              <div>
+                <label class="form-label" for="wPrice">Value / Price (₹)</label>
+                <input type="number" id="wPrice" class="form-control" min="0" step="1" placeholder="0">
+              </div>
+              <div>
+                <label class="form-label" for="wRemindDays">Remind Before (days)</label>
+                <input type="number" id="wRemindDays" class="form-control" min="1" max="365" value="30">
+              </div>
+              <div>
+                <label class="form-label" for="wStatus">Status</label>
+                <select id="wStatus" class="form-select">
+                  <option value="active">Active</option>
+                  <option value="claimed">Claimed</option>
+                  <option value="renewed">Renewed</option>
+                  <option value="archived">Archived</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="grid gap-3" style="grid-template-columns: 1fr 1fr;">
+              <div>
+                <label class="form-label" for="wSeller">Store / Platform</label>
+                <input type="text" id="wSeller" class="form-control" placeholder="e.g., Amazon, Croma, RTO">
+              </div>
+              <div>
+                <label class="form-label" for="wContact">Service Center Phone</label>
+                <input type="text" id="wContact" class="form-control" placeholder="e.g., 1800-315-9999">
+              </div>
+            </div>
+
+            <div>
+              <label class="form-label" for="wNotes">Notes (invoice ref, coverage details)</label>
+              <textarea id="wNotes" class="form-control" rows="2" placeholder="e.g., Compressor warranty 10 yrs, invoice saved in Drive"></textarea>
+            </div>
+
+            <div id="wFormError" class="text-xs" style="color: var(--accent-danger); display: none;"></div>
+
+            <div class="flex gap-2 pt-2">
+              <button type="button" class="btn btn-secondary flex-1" id="cancelWarrantyModalBtn">Cancel</button>
+              <button type="submit" class="btn btn-primary flex-1" id="saveWarrantyBtn">Save Item</button>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <!-- Renew / Extend Modal -->
+      <div id="renewModal" class="modal-overlay" style="display: none;">
+        <div class="modal-content" style="max-width: 440px;">
+          <div class="modal-header">
+            <h3 class="modal-title">↻ Renew / Extend Expiry</h3>
+            <button type="button" class="modal-close" id="closeRenewModalBtn">&times;</button>
+          </div>
+          <form id="renewForm" class="modal-body space-y-3">
+            <input type="hidden" id="rId" value="0">
+            <div class="text-sm" id="rItemLabel"></div>
+
+            <div>
+              <span class="text-xs text-muted block mb-1">Quick extend from current expiry (or today):</span>
+              <div class="flex gap-1 flex-wrap">
+                <button type="button" class="preset-chip extend-btn" data-months="6">+6 mo</button>
+                <button type="button" class="preset-chip extend-btn" data-months="12">+1 yr</button>
+                <button type="button" class="preset-chip extend-btn" data-months="24">+2 yr</button>
+                <button type="button" class="preset-chip extend-btn" data-months="60">+5 yr</button>
+                <button type="button" class="preset-chip extend-btn" data-months="120">+10 yr</button>
+              </div>
+            </div>
+
+            <div>
+              <label class="form-label" for="rNewDate">New Expiry Date *</label>
+              <input type="date" id="rNewDate" class="form-control" required>
+            </div>
+
+            <label class="flex items-center gap-2 text-xs text-muted" style="cursor: pointer;">
+              <input type="checkbox" id="rUpdatePurchase" checked>
+              Update purchase / issue date to today ({todayLocal})
+            </label>
+
+            <div>
+              <label class="form-label" for="rNote">Renewal Note (optional)</label>
+              <input type="text" id="rNote" class="form-control" placeholder="e.g., Paid ₹2,500 AMC renewal">
+            </div>
+
+            <div id="rFormError" class="text-xs" style="color: var(--accent-danger); display: none;"></div>
+
+            <div class="flex gap-2 pt-2">
+              <button type="button" class="btn btn-secondary flex-1" id="cancelRenewModalBtn">Cancel</button>
+              <button type="submit" class="btn btn-primary flex-1" id="saveRenewBtn">Save Renewal</button>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <script type="application/json" id="warrantyBootstrap" set:html={JSON.stringify({ todayLocal, items: rawItems }).replace(/</g, '\\u003c')}></script>
+    </main>
+  ) : (
+    <main class="container animate-fade-in pb-12" style="max-width: 900px;">
+      <section class="glass-card p-8 text-center mb-6">
+        <div style="font-size: 3rem;" class="mb-3">🛡️</div>
+        <h1 class="h1 mb-2">Warranty &amp; Expiry Tracker</h1>
+        <p class="text-muted mb-6" style="max-width: 600px; margin-left: auto; margin-right: auto;">
+          Keep all appliance warranties, AMC plans, electronics, Passport, Driving License, and insurance renewal dates in one place with automatic countdown alerts.
+        </p>
+        <div class="flex gap-3 justify-center flex-wrap">
+          <a href="/register" class="btn btn-primary">Create Free Account</a>
+          <a href="/login" class="btn btn-secondary">Login</a>
+        </div>
+      </section>
+
+      <div class="grid gap-4" style="grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));">
+        <div class="glass-card p-4">
+          <h3 class="h4 mb-1">⏳ Countdown Alerts</h3>
+          <p class="text-sm text-muted mb-0">Set custom reminder windows (e.g., 30, 60, or 90 days) and see expired or expiring items first.</p>
+        </div>
+        <div class="glass-card p-4">
+          <h3 class="h4 mb-1">📞 Service Center Ready</h3>
+          <p class="text-sm text-muted mb-0">Store brand, model/serial number, store name, and tap-to-call support numbers for fast warranty claims.</p>
+        </div>
+        <div class="glass-card p-4">
+          <h3 class="h4 mb-1">↻ One-Tap Renewals</h3>
+          <p class="text-sm text-muted mb-0">Extend AMCs, insurance policies, and documents by 6 months, 1 year, 5 years, or 10 years in a click.</p>
+        </div>
+      </div>
+    </main>
+  )}
+</Layout>
+
+<style>
+  .alert-banner {
+    border-left: 4px solid #f59e0b;
+    background: linear-gradient(135deg, rgba(245, 158, 11, 0.08), rgba(239, 68, 68, 0.04));
+  }
+  .alert-row {
+    padding: 0.5rem 0.65rem;
+    border-radius: 0.55rem;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+  }
+  .cat-icon-box {
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.25rem;
+    flex-shrink: 0;
+  }
+  .metric-box {
+    padding: 0.5rem 0.65rem;
+    border-radius: 0.5rem;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+  }
+  .metric-box strong {
+    font-size: 0.88rem;
+  }
+  .status-pill {
+    font-size: 0.68rem;
+    font-weight: 700;
+    padding: 0.22rem 0.55rem;
+    border-radius: 999px;
+    white-space: nowrap;
+    letter-spacing: 0.02em;
+  }
+  .badge-overdue {
+    background: rgba(239, 68, 68, 0.16);
+    color: #dc2626;
+    border: 1px solid rgba(239, 68, 68, 0.35);
+  }
+  .badge-soon {
+    background: rgba(245, 158, 11, 0.18);
+    color: #b45309;
+    border: 1px solid rgba(245, 158, 11, 0.38);
+  }
+  .badge-ok {
+    background: rgba(16, 185, 129, 0.14);
+    color: #059669;
+    border: 1px solid rgba(16, 185, 129, 0.3);
+  }
+  .badge-muted {
+    background: rgba(100, 116, 139, 0.16);
+    color: #475569;
+    border: 1px solid rgba(100, 116, 139, 0.3);
+  }
+  :global([data-theme="dark"]) .badge-overdue { color: #f87171; }
+  :global([data-theme="dark"]) .badge-soon { color: #fbbf24; }
+  :global([data-theme="dark"]) .badge-ok { color: #34d399; }
+  :global([data-theme="dark"]) .badge-muted { color: #94a3b8; }
+
+  .progress-track {
+    height: 7px;
+    width: 100%;
+    border-radius: 999px;
+    background: var(--bg-secondary);
+    overflow: hidden;
+    border: 1px solid var(--border-color);
+  }
+  .progress-fill {
+    height: 100%;
+    border-radius: 999px;
+    transition: width 0.25s ease;
+  }
+  .preset-chip {
+    font-size: 0.72rem;
+    padding: 0.25rem 0.55rem;
+    border-radius: 999px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .preset-chip:hover {
+    border-color: var(--accent-primary);
+    background: rgba(99, 102, 241, 0.12);
+  }
+  .contact-link {
+    color: var(--accent-primary);
+    text-decoration: none;
+    font-weight: 600;
+  }
+  .contact-link:hover {
+    text-decoration: underline;
+  }
+</style>
+
+<script>
+  const bootstrapEl = document.getElementById('warrantyBootstrap');
+  if (bootstrapEl) {
+    const { todayLocal, items } = JSON.parse(bootstrapEl.textContent || '{"todayLocal":"","items":[]}');
+    const itemById = new Map<number, any>();
+    for (const it of items || []) {
+      itemById.set(Number(it.id), it);
+    }
+
+    const warrantyModal = document.getElementById('warrantyModal') as HTMLElement | null;
+    const warrantyForm = document.getElementById('warrantyForm') as HTMLFormElement | null;
+    const warrantyModalTitle = document.getElementById('warrantyModalTitle') as HTMLElement | null;
+    const presetStrip = document.getElementById('presetStrip') as HTMLElement | null;
+    const wFormError = document.getElementById('wFormError') as HTMLElement | null;
+    const saveWarrantyBtn = document.getElementById('saveWarrantyBtn') as HTMLButtonElement | null;
+
+    const wId = document.getElementById('wId') as HTMLInputElement;
+    const wName = document.getElementById('wName') as HTMLInputElement;
+    const wCategory = document.getElementById('wCategory') as HTMLSelectElement;
+    const wBrand = document.getElementById('wBrand') as HTMLInputElement;
+    const wRef = document.getElementById('wRef') as HTMLInputElement;
+    const wPurchaseDate = document.getElementById('wPurchaseDate') as HTMLInputElement;
+    const wExpiryDate = document.getElementById('wExpiryDate') as HTMLInputElement;
+    const wPrice = document.getElementById('wPrice') as HTMLInputElement;
+    const wRemindDays = document.getElementById('wRemindDays') as HTMLInputElement;
+    const wStatus = document.getElementById('wStatus') as HTMLSelectElement;
+    const wSeller = document.getElementById('wSeller') as HTMLInputElement;
+    const wContact = document.getElementById('wContact') as HTMLInputElement;
+    const wNotes = document.getElementById('wNotes') as HTMLTextAreaElement;
+
+    const renewModal = document.getElementById('renewModal') as HTMLElement | null;
+    const renewForm = document.getElementById('renewForm') as HTMLFormElement | null;
+    const rId = document.getElementById('rId') as HTMLInputElement;
+    const rItemLabel = document.getElementById('rItemLabel') as HTMLElement;
+    const rNewDate = document.getElementById('rNewDate') as HTMLInputElement;
+    const rUpdatePurchase = document.getElementById('rUpdatePurchase') as HTMLInputElement;
+    const rNote = document.getElementById('rNote') as HTMLInputElement;
+    const rFormError = document.getElementById('rFormError') as HTMLElement;
+    const saveRenewBtn = document.getElementById('saveRenewBtn') as HTMLButtonElement;
+
+    function addMonthsToDate(dateStr: string, months: number): string {
+      const base = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? dateStr : todayLocal;
+      const d = new Date(`${base}T00:00:00Z`);
+      d.setUTCMonth(d.getUTCMonth() + months);
+      return d.toISOString().slice(0, 10);
+    }
+
+    const PRESETS: Record<string, { name: string; category: string; months: number; remind: number }> = {
+      ac: { name: 'Split AC', category: 'appliance', months: 12, remind: 30 },
+      fridge: { name: 'Refrigerator', category: 'appliance', months: 12, remind: 30 },
+      laptop: { name: 'Laptop', category: 'electronics', months: 12, remind: 30 },
+      phone: { name: 'Smartphone', category: 'electronics', months: 12, remind: 30 },
+      ro: { name: 'Water Purifier AMC', category: 'amc', months: 12, remind: 30 },
+      passport: { name: 'Passport', category: 'document', months: 120, remind: 180 },
+      dl: { name: 'Driving License', category: 'document', months: 120, remind: 90 },
+      health: { name: 'Health Insurance', category: 'insurance', months: 12, remind: 45 },
+    };
+
+    function openAddModal() {
+      if (!warrantyModal || !warrantyForm || !warrantyModalTitle) return;
+      warrantyForm.reset();
+      wId.value = '0';
+      wPurchaseDate.value = todayLocal;
+      wExpiryDate.value = addMonthsToDate(todayLocal, 12);
+      wRemindDays.value = '30';
+      wStatus.value = 'active';
+      warrantyModalTitle.textContent = 'Add Warranty / Expiry';
+      if (presetStrip) presetStrip.style.display = '';
+      if (wFormError) wFormError.style.display = 'none';
+      warrantyModal.style.display = 'flex';
+      wName.focus();
+    }
+
+    function openEditModal(id: number) {
+      const it = itemById.get(id);
+      if (!it || !warrantyModal || !warrantyModalTitle) return;
+      wId.value = String(it.id);
+      wName.value = it.item_name || '';
+      wCategory.value = it.category || 'appliance';
+      wBrand.value = it.brand || '';
+      wRef.value = it.model_or_ref || '';
+      wPurchaseDate.value = it.purchase_date || '';
+      wExpiryDate.value = it.expiry_date || '';
+      wPrice.value = it.purchase_price ? String(it.purchase_price) : '';
+      wRemindDays.value = String(it.remind_days || 30);
+      wStatus.value = it.status || 'active';
+      wSeller.value = it.seller || '';
+      wContact.value = it.service_contact || '';
+      wNotes.value = it.notes || '';
+      warrantyModalTitle.textContent = 'Edit Warranty / Expiry';
+      if (presetStrip) presetStrip.style.display = 'none';
+      if (wFormError) wFormError.style.display = 'none';
+      warrantyModal.style.display = 'flex';
+    }
+
+    let renewBaseDate = todayLocal;
+    function openRenewModal(id: number) {
+      const it = itemById.get(id);
+      if (!it || !renewModal) return;
+      rId.value = String(it.id);
+      rItemLabel.textContent = `${it.item_name}${it.expiry_date ? ` (current expiry: ${it.expiry_date})` : ''}`;
+      renewBaseDate = it.expiry_date && it.expiry_date > todayLocal ? it.expiry_date : todayLocal;
+      rNewDate.value = addMonthsToDate(renewBaseDate, 12);
+      rUpdatePurchase.checked = true;
+      rNote.value = '';
+      rFormError.style.display = 'none';
+      renewModal.style.display = 'flex';
+    }
+
+    async function postWarranty(payload: Record<string, any>) {
+      const res = await fetch('/api/warranty', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({ success: false, message: 'Unexpected server response.' }));
+      return { ok: res.ok && data.success, data };
+    }
+
+    // Bind open/close buttons
+    document.getElementById('addWarrantyBtn')?.addEventListener('click', openAddModal);
+    document.getElementById('emptyAddWarrantyBtn')?.addEventListener('click', openAddModal);
+    document.getElementById('closeWarrantyModalBtn')?.addEventListener('click', () => {
+      if (warrantyModal) warrantyModal.style.display = 'none';
+    });
+    document.getElementById('cancelWarrantyModalBtn')?.addEventListener('click', () => {
+      if (warrantyModal) warrantyModal.style.display = 'none';
+    });
+    document.getElementById('closeRenewModalBtn')?.addEventListener('click', () => {
+      if (renewModal) renewModal.style.display = 'none';
+    });
+    document.getElementById('cancelRenewModalBtn')?.addEventListener('click', () => {
+      if (renewModal) renewModal.style.display = 'none';
+    });
+
+    warrantyModal?.addEventListener('click', (e) => {
+      if (e.target === warrantyModal) warrantyModal.style.display = 'none';
+    });
+    renewModal?.addEventListener('click', (e) => {
+      if (e.target === renewModal) renewModal.style.display = 'none';
+    });
+
+    // Presets
+    document.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const p = PRESETS[btn.dataset.preset || ''];
+        if (!p) return;
+        if (!wName.value.trim()) wName.value = p.name;
+        wCategory.value = p.category;
+        wRemindDays.value = String(p.remind);
+        const start = wPurchaseDate.value || todayLocal;
+        wExpiryDate.value = addMonthsToDate(start, p.months);
+      });
+    });
+
+    // Quick extend buttons
+    document.querySelectorAll<HTMLButtonElement>('.extend-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const months = parseInt(btn.dataset.months || '12', 10);
+        rNewDate.value = addMonthsToDate(renewBaseDate, months);
+      });
+    });
+
+    // Save Warranty
+    warrantyForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (wFormError) wFormError.style.display = 'none';
+      if (saveWarrantyBtn) {
+        saveWarrantyBtn.disabled = true;
+        saveWarrantyBtn.textContent = 'Saving...';
+      }
+
+      const { ok, data } = await postWarranty({
+        action: 'save_item',
+        id: parseInt(wId.value || '0', 10),
+        item_name: wName.value.trim(),
+        category: wCategory.value,
+        brand: wBrand.value.trim(),
+        model_or_ref: wRef.value.trim(),
+        purchase_date: wPurchaseDate.value || null,
+        expiry_date: wExpiryDate.value,
+        purchase_price: wPrice.value ? parseFloat(wPrice.value) : 0,
+        remind_days: wRemindDays.value ? parseInt(wRemindDays.value, 10) : 30,
+        status: wStatus.value,
+        seller: wSeller.value.trim(),
+        service_contact: wContact.value.trim(),
+        notes: wNotes.value.trim(),
+      });
+
+      if (ok) {
+        window.location.reload();
+      } else {
+        if (wFormError) {
+          wFormError.textContent = data.message || 'Could not save item.';
+          wFormError.style.display = 'block';
+        }
+        if (saveWarrantyBtn) {
+          saveWarrantyBtn.disabled = false;
+          saveWarrantyBtn.textContent = 'Save Item';
+        }
+      }
+    });
+
+    // Save Renewal
+    renewForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      rFormError.style.display = 'none';
+      saveRenewBtn.disabled = true;
+      saveRenewBtn.textContent = 'Saving...';
+
+      const { ok, data } = await postWarranty({
+        action: 'renew_item',
+        id: parseInt(rId.value || '0', 10),
+        new_expiry_date: rNewDate.value,
+        update_purchase_date: rUpdatePurchase.checked,
+        note: rNote.value.trim(),
+      });
+
+      if (ok) {
+        window.location.reload();
+      } else {
+        rFormError.textContent = data.message || 'Could not renew item.';
+        rFormError.style.display = 'block';
+        saveRenewBtn.disabled = false;
+        saveRenewBtn.textContent = 'Save Renewal';
+      }
+    });
+
+    // Card action buttons
+    document.querySelectorAll<HTMLButtonElement>('.edit-item-btn').forEach((btn) => {
+      btn.addEventListener('click', () => openEditModal(Number(btn.dataset.id)));
+    });
+    document.querySelectorAll<HTMLButtonElement>('.renew-item-btn').forEach((btn) => {
+      btn.addEventListener('click', () => openRenewModal(Number(btn.dataset.id)));
+    });
+    document.querySelectorAll<HTMLButtonElement>('.status-item-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = Number(btn.dataset.id);
+        const status = btn.dataset.nextStatus || 'archived';
+        btn.disabled = true;
+        const { ok, data } = await postWarranty({ action: 'set_status', id, status });
+        if (ok) window.location.reload();
+        else {
+          alert(data.message || 'Failed to update status.');
+          btn.disabled = false;
+        }
+      });
+    });
+    document.querySelectorAll<HTMLButtonElement>('.delete-item-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = Number(btn.dataset.id);
+        const name = btn.dataset.name || 'this item';
+        if (!confirm(`Delete "${name}"? This cannot be undone.`)) return;
+        btn.disabled = true;
+        const { ok, data } = await postWarranty({ action: 'delete_item', id });
+        if (ok) window.location.reload();
+        else {
+          alert(data.message || 'Failed to delete item.');
+          btn.disabled = false;
+        }
+      });
+    });
+
+    // Client-side search & filter
+    const searchInput = document.getElementById('warrantySearch') as HTMLInputElement | null;
+    const categoryFilter = document.getElementById('categoryFilter') as HTMLSelectElement | null;
+    const statusFilter = document.getElementById('statusFilter') as HTMLSelectElement | null;
+    const noMatchEl = document.getElementById('noFilterMatch') as HTMLElement | null;
+    const cards = Array.from(document.querySelectorAll<HTMLElement>('.warranty-card'));
+
+    function applyFilters() {
+      const q = (searchInput?.value || '').trim().toLowerCase();
+      const cat = categoryFilter?.value || '';
+      const st = statusFilter?.value || '';
+      let visible = 0;
+
+      for (const card of cards) {
+        const matchQ = !q || (card.dataset.search || '').includes(q);
+        const matchCat = !cat || card.dataset.category === cat;
+        let matchSt = true;
+        if (st === 'active') matchSt = card.dataset.status === 'active';
+        else if (st === 'soon') matchSt = card.dataset.urgency === 'soon';
+        else if (st === 'overdue') matchSt = card.dataset.urgency === 'overdue';
+        else if (st === 'inactive') matchSt = card.dataset.status !== 'active';
+
+        const show = matchQ && matchCat && matchSt;
+        card.style.display = show ? '' : 'none';
+        if (show) visible += 1;
+      }
+
+      if (noMatchEl) {
+        noMatchEl.style.display = cards.length > 0 && visible === 0 ? '' : 'none';
+      }
+    }
+
+    searchInput?.addEventListener('input', applyFilters);
+    categoryFilter?.addEventListener('change', applyFilters);
+    statusFilter?.addEventListener('change', applyFilters);
+    document.getElementById('clearFiltersBtn')?.addEventListener('click', () => {
+      if (searchInput) searchInput.value = '';
+      if (categoryFilter) categoryFilter.value = '';
+      if (statusFilter) statusFilter.value = '';
+      applyFilters();
+    });
+  }
+</script>

@@ -104,7 +104,10 @@ export const onRequest = defineMiddleware(async (context, next) => {
     normalizedPath === '/tuition' ||
     normalizedPath === '/rent' ||
     normalizedPath === '/subscriptions' ||
-    normalizedPath === '/habits';
+    normalizedPath === '/habits' ||
+    normalizedPath === '/vehicles' ||
+    normalizedPath === '/udhar' ||
+    normalizedPath === '/warranty';
 
   const isPublic = isHome || isAuthRoute || isAuthApi || isViewerPing || isPublicTool;
 

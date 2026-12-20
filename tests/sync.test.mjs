@@ -102,6 +102,9 @@ function setupSeededDatabase({ withMigration = true } = {}) {
       CREATE TABLE habits (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, title TEXT NOT NULL, icon TEXT DEFAULT '⚡', color TEXT DEFAULT '#06b6d4', frequency TEXT DEFAULT 'daily', target_per_week INTEGER DEFAULT 7, reminder_time TEXT DEFAULT '', active INTEGER DEFAULT 1, notes TEXT DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
       CREATE TABLE habit_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, habit_id INTEGER NOT NULL, log_date TEXT NOT NULL, status TEXT DEFAULT 'done', note TEXT DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
     `);
+    sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations', '0002_add_vehicles.sql'), 'utf8'));
+    sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations', '0003_add_udhar.sql'), 'utf8'));
+    sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations', '0004_add_warranty.sql'), 'utf8'));
   }
 
   sqlite.exec(`
@@ -179,6 +182,30 @@ function setupSeededDatabase({ withMigration = true } = {}) {
     INSERT INTO subscription_payments (id, subscription_id, amount, paid_date) VALUES
       (900, 90, 119, '2026-11-20'),
       (901, 91, 649, '2026-11-22');
+
+    INSERT INTO vehicles (id, user_id, name, vehicle_type, reg_number, fuel_type, current_km, insurance_expiry, puc_expiry) VALUES
+      (100, 1, 'Activa 6G', 'scooter', 'UP32AB1234', 'petrol', 12400, '2027-01-10', '2026-12-28'),
+      (101, 2, 'Bob Car', 'car', 'DL01CD5678', 'diesel', 45000, '2027-03-01', '2027-02-01');
+    INSERT INTO vehicle_services (id, vehicle_id, service_type, service_date, odometer_km, cost, garage_name) VALUES
+      (1000, 100, 'regular', '2026-10-01', 11000, 950, 'Honda Care'),
+      (1001, 101, 'oil', '2026-10-05', 44000, 3500, 'City Auto');
+
+    INSERT INTO udhar_entries (id, user_id, direction, person_name, phone, principal, due_date, status) VALUES
+      (110, 1, 'lent', 'Rahul', '9876543210', 2500, '2026-12-25', 'open'),
+      (111, 2, 'borrowed', 'BobFriend', '9999999999', 5000, '2026-12-30', 'open');
+    INSERT INTO udhar_payments (id, entry_id, amount, payment_date, payment_mode) VALUES
+      (1100, 110, 500, '2026-12-10', 'UPI'),
+      (1101, 111, 1000, '2026-12-10', 'Cash');
+    INSERT INTO emi_loans (id, user_id, loan_name, lender, principal, interest_rate, emi_amount, total_months, paid_months, due_day) VALUES
+      (120, 1, 'Bike EMI', 'HDFC', 80000, 10.5, 3700, 24, 6, 5),
+      (121, 2, 'Bob Loan', 'SBI', 100000, 9.0, 5000, 24, 2, 10);
+    INSERT INTO emi_payments (id, loan_id, amount, paid_date, installment_no) VALUES
+      (1200, 120, 3700, '2026-12-05', 6),
+      (1201, 121, 5000, '2026-12-10', 2);
+
+    INSERT INTO warranty_items (id, user_id, item_name, category, brand, purchase_date, expiry_date, purchase_price, remind_days, status) VALUES
+      (130, 1, 'LG Split AC', 'appliance', 'LG', '2026-01-10', '2027-01-10', 38000, 30, 'active'),
+      (131, 2, 'Bob Laptop', 'electronics', 'Dell', '2025-12-01', '2026-12-01', 65000, 30, 'active');
   `);
 
   return sqlite;
@@ -225,7 +252,7 @@ test('GET /api/sync rejects missing tool, unsupported tool, and passwords with 4
   assert.equal(pwdBody.code, 'TOOL_UNSUPPORTED');
 });
 
-test('GET /api/sync enforces strict user isolation and expected response shapes across all 9 tools', async () => {
+test('GET /api/sync enforces strict user isolation and expected response shapes across all 12 tools', async () => {
   const { GET } = await loadSyncRoute();
   const sqlite = setupSeededDatabase({ withMigration: true });
   const db = createD1Adapter(sqlite);
@@ -241,6 +268,9 @@ test('GET /api/sync enforces strict user isolation and expected response shapes 
     'tuition',
     'rent',
     'subscriptions',
+    'vehicles',
+    'udhar',
+    'warranty',
   ];
 
   for (const tool of expectedTools) {
@@ -250,8 +280,11 @@ test('GET /api/sync enforces strict user isolation and expected response shapes 
     assert.equal(body.success, true);
     assert.equal(body.tool, tool);
     assert.ok(Array.isArray(body.items), `items should be an array for tool=${tool}`);
-    assert.equal(body.items.length, 1, `User 1 must only receive 1 item for tool=${tool}`);
-    assert.equal(body.items[0].user_id, 1, `User isolation violated for tool=${tool}`);
+    const expectedLen = tool === 'udhar' ? 2 : 1; // 1 udhar_entry + 1 emi_loan
+    assert.equal(body.items.length, expectedLen, `User 1 must only receive ${expectedLen} item(s) for tool=${tool}`);
+    for (const item of body.items) {
+      assert.equal(item.user_id, 1, `User isolation violated for tool=${tool}`);
+    }
   }
 
   // Spot-check nested child records and parsed types
@@ -271,6 +304,24 @@ test('GET /api/sync enforces strict user isolation and expected response shapes 
   assert.equal(rentBody.items[0].checklist.agreement_signed, true);
   assert.equal(rentBody.items[0].charges.length, 1);
   assert.equal(rentBody.items[0].payments.length, 1);
+
+  const vehiclesBody = await (await callSync({ GET }, db, 'https://mydashboard.co.in/api/sync?tool=vehicles', user1)).json();
+  assert.equal(vehiclesBody.items[0].name, 'Activa 6G');
+  assert.equal(vehiclesBody.items[0].services.length, 1);
+  assert.equal(vehiclesBody.items[0].services[0].garage_name, 'Honda Care');
+
+  const udharBody = await (await callSync({ GET }, db, 'https://mydashboard.co.in/api/sync?tool=udhar', user1)).json();
+  const udharItem = udharBody.items.find((i) => i.record_type === 'udhar');
+  const emiItem = udharBody.items.find((i) => i.record_type === 'emi');
+  assert.equal(udharItem.person_name, 'Rahul');
+  assert.equal(udharItem.payments.length, 1);
+  assert.equal(emiItem.loan_name, 'Bike EMI');
+  assert.equal(emiItem.payments.length, 1);
+
+  const warrantyBody = await (await callSync({ GET }, db, 'https://mydashboard.co.in/api/sync?tool=warranty', user1)).json();
+  assert.equal(warrantyBody.items[0].item_name, 'LG Split AC');
+  assert.equal(warrantyBody.items[0].brand, 'LG');
+  assert.equal(warrantyBody.items[0].purchase_price, 38000);
 });
 
 test('GET /api/sync stays backward-compatible before migration AND migration preserves data + triggers update updated_at', async () => {

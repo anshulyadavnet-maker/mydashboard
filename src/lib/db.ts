@@ -1288,5 +1288,501 @@ export async function deleteHabitLog(db: D1Database, habitId: number, logDate: s
   return result.meta?.changes || 0;
 }
 
+// ==========================================
+// Vehicle Service / Insurance / PUC Helpers
+// ==========================================
+
+export async function getVehicles(db: D1Database, userId: number) {
+  const result = await db.prepare(
+    'SELECT * FROM vehicles WHERE user_id = ? ORDER BY active DESC, name ASC, id ASC'
+  ).bind(userId).all();
+  return result.results;
+}
+
+export async function getVehicleById(db: D1Database, vehicleId: number, userId: number) {
+  return await db.prepare(
+    'SELECT * FROM vehicles WHERE id = ? AND user_id = ?'
+  ).bind(vehicleId, userId).first();
+}
+
+export async function createVehicle(db: D1Database, userId: number, data: any) {
+  const result = await db.prepare(`
+    INSERT INTO vehicles (
+      user_id, name, vehicle_type, reg_number, fuel_type, current_km,
+      service_interval_km, service_interval_days, next_service_km, next_service_date,
+      insurance_provider, insurance_policy_no, insurance_expiry, puc_expiry, rc_expiry,
+      active, notes
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).bind(
+    userId,
+    data.name,
+    data.vehicle_type || 'bike',
+    data.reg_number || '',
+    data.fuel_type || 'petrol',
+    data.current_km ?? 0,
+    data.service_interval_km ?? 3000,
+    data.service_interval_days ?? 180,
+    data.next_service_km ?? null,
+    data.next_service_date || null,
+    data.insurance_provider || '',
+    data.insurance_policy_no || '',
+    data.insurance_expiry || null,
+    data.puc_expiry || null,
+    data.rc_expiry || null,
+    data.active ?? 1,
+    data.notes || ''
+  ).run();
+  return result.meta?.last_row_id;
+}
+
+export async function updateVehicle(db: D1Database, vehicleId: number, userId: number, data: any) {
+  const result = await db.prepare(`
+    UPDATE vehicles SET
+      name = ?, vehicle_type = ?, reg_number = ?, fuel_type = ?, current_km = ?,
+      service_interval_km = ?, service_interval_days = ?, next_service_km = ?, next_service_date = ?,
+      insurance_provider = ?, insurance_policy_no = ?, insurance_expiry = ?, puc_expiry = ?, rc_expiry = ?,
+      active = ?, notes = ?, updated_at = datetime('now')
+    WHERE id = ? AND user_id = ?
+  `).bind(
+    data.name,
+    data.vehicle_type || 'bike',
+    data.reg_number || '',
+    data.fuel_type || 'petrol',
+    data.current_km ?? 0,
+    data.service_interval_km ?? 3000,
+    data.service_interval_days ?? 180,
+    data.next_service_km ?? null,
+    data.next_service_date || null,
+    data.insurance_provider || '',
+    data.insurance_policy_no || '',
+    data.insurance_expiry || null,
+    data.puc_expiry || null,
+    data.rc_expiry || null,
+    data.active ?? 1,
+    data.notes || '',
+    vehicleId,
+    userId
+  ).run();
+  return result.meta?.changes || 0;
+}
+
+export async function updateVehicleOdometer(db: D1Database, vehicleId: number, userId: number, currentKm: number) {
+  const result = await db.prepare(
+    'UPDATE vehicles SET current_km = ?, updated_at = datetime(\'now\') WHERE id = ? AND user_id = ?'
+  ).bind(currentKm, vehicleId, userId).run();
+  return result.meta?.changes || 0;
+}
+
+export async function deleteVehicle(db: D1Database, vehicleId: number, userId: number) {
+  const vehicle = await getVehicleById(db, vehicleId, userId);
+  if (!vehicle) return 0;
+
+  const results = await db.batch([
+    db.prepare('DELETE FROM vehicle_services WHERE vehicle_id = ?').bind(vehicleId),
+    db.prepare('DELETE FROM vehicles WHERE id = ? AND user_id = ?').bind(vehicleId, userId),
+  ]);
+  return results[1]?.meta?.changes || 0;
+}
+
+export async function getVehicleServices(db: D1Database, userId: number) {
+  const result = await db.prepare(`
+    SELECT s.*, v.name as vehicle_name, v.reg_number, v.vehicle_type
+    FROM vehicle_services s
+    JOIN vehicles v ON s.vehicle_id = v.id
+    WHERE v.user_id = ?
+    ORDER BY s.service_date DESC, s.id DESC
+  `).bind(userId).all();
+  return result.results;
+}
+
+export async function createVehicleService(db: D1Database, vehicleId: number, data: any) {
+  const result = await db.prepare(`
+    INSERT INTO vehicle_services (
+      vehicle_id, service_type, service_date, odometer_km, cost, garage_name,
+      next_due_km, next_due_date, notes
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).bind(
+    vehicleId,
+    data.service_type || 'regular',
+    data.service_date,
+    data.odometer_km ?? null,
+    data.cost ?? 0,
+    data.garage_name || '',
+    data.next_due_km ?? null,
+    data.next_due_date || null,
+    data.notes || ''
+  ).run();
+  return result.meta?.last_row_id;
+}
+
+export async function deleteVehicleService(db: D1Database, serviceId: number, userId: number) {
+  const result = await db.prepare(`
+    DELETE FROM vehicle_services
+    WHERE id = ? AND vehicle_id IN (SELECT id FROM vehicles WHERE user_id = ?)
+  `).bind(serviceId, userId).run();
+  return result.meta?.changes || 0;
+}
+
+// ==========================================
+// Udhar & EMI Tracker Helper Methods
+// ==========================================
+
+export async function getUdharEntries(db: D1Database, userId: number) {
+  const result = await db.prepare(`
+    SELECT * FROM udhar_entries
+    WHERE user_id = ?
+    ORDER BY
+      CASE status WHEN 'open' THEN 0 ELSE 1 END,
+      COALESCE(due_date, '9999-12-31') ASC,
+      id DESC
+  `).bind(userId).all();
+  return result.results;
+}
+
+export async function getUdharEntryById(db: D1Database, entryId: number, userId: number) {
+  return await db.prepare(
+    'SELECT * FROM udhar_entries WHERE id = ? AND user_id = ?'
+  ).bind(entryId, userId).first();
+}
+
+export async function createUdharEntry(db: D1Database, userId: number, data: any) {
+  const result = await db.prepare(`
+    INSERT INTO udhar_entries (user_id, direction, person_name, phone, principal, due_date, status, notes)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).bind(
+    userId,
+    data.direction || 'lent',
+    data.person_name,
+    data.phone || '',
+    data.principal ?? 0,
+    data.due_date || null,
+    data.status || 'open',
+    data.notes || ''
+  ).run();
+  return result.meta?.last_row_id;
+}
+
+export async function updateUdharEntry(db: D1Database, entryId: number, userId: number, data: any) {
+  const result = await db.prepare(`
+    UPDATE udhar_entries SET
+      direction = ?, person_name = ?, phone = ?, principal = ?,
+      due_date = ?, status = ?, notes = ?, updated_at = datetime('now')
+    WHERE id = ? AND user_id = ?
+  `).bind(
+    data.direction || 'lent',
+    data.person_name,
+    data.phone || '',
+    data.principal ?? 0,
+    data.due_date || null,
+    data.status || 'open',
+    data.notes || '',
+    entryId,
+    userId
+  ).run();
+  return result.meta?.changes || 0;
+}
+
+export async function setUdharStatus(db: D1Database, entryId: number, userId: number, status: string) {
+  const result = await db.prepare(
+    'UPDATE udhar_entries SET status = ?, updated_at = datetime(\'now\') WHERE id = ? AND user_id = ?'
+  ).bind(status, entryId, userId).run();
+  return result.meta?.changes || 0;
+}
+
+export async function deleteUdharEntry(db: D1Database, entryId: number, userId: number) {
+  const existing = await getUdharEntryById(db, entryId, userId);
+  if (!existing) return 0;
+
+  const results = await db.batch([
+    db.prepare('DELETE FROM udhar_payments WHERE entry_id = ?').bind(entryId),
+    db.prepare('DELETE FROM udhar_entries WHERE id = ? AND user_id = ?').bind(entryId, userId),
+  ]);
+  return results[1]?.meta?.changes || 0;
+}
+
+export async function getUdharPayments(db: D1Database, userId: number) {
+  const result = await db.prepare(`
+    SELECT p.*, e.person_name, e.direction
+    FROM udhar_payments p
+    JOIN udhar_entries e ON p.entry_id = e.id
+    WHERE e.user_id = ?
+    ORDER BY p.payment_date DESC, p.id DESC
+  `).bind(userId).all();
+  return result.results;
+}
+
+export async function createUdharPayment(db: D1Database, entryId: number, data: any) {
+  const result = await db.prepare(`
+    INSERT INTO udhar_payments (entry_id, amount, payment_date, payment_mode, note)
+    VALUES (?, ?, ?, ?, ?)
+  `).bind(entryId, data.amount, data.payment_date, data.payment_mode || 'UPI', data.note || '').run();
+  return result.meta?.last_row_id;
+}
+
+export async function getUdharPaidTotal(db: D1Database, entryId: number) {
+  const row = await db.prepare(
+    'SELECT COALESCE(SUM(amount), 0) as total FROM udhar_payments WHERE entry_id = ?'
+  ).bind(entryId).first();
+  return Number((row as any)?.total || 0);
+}
+
+export async function deleteUdharPayment(db: D1Database, paymentId: number, userId: number) {
+  const existing = (await db.prepare(`
+    SELECT p.entry_id
+    FROM udhar_payments p
+    JOIN udhar_entries e ON p.entry_id = e.id
+    WHERE p.id = ? AND e.user_id = ?
+  `).bind(paymentId, userId).first()) as any;
+  if (!existing) return null;
+
+  await db.prepare('DELETE FROM udhar_payments WHERE id = ?').bind(paymentId).run();
+  return Number(existing.entry_id);
+}
+
+export async function getEmiLoans(db: D1Database, userId: number) {
+  const result = await db.prepare(`
+    SELECT * FROM emi_loans
+    WHERE user_id = ?
+    ORDER BY active DESC, due_day ASC, id DESC
+  `).bind(userId).all();
+  return result.results;
+}
+
+export async function getEmiLoanById(db: D1Database, loanId: number, userId: number) {
+  return await db.prepare(
+    'SELECT * FROM emi_loans WHERE id = ? AND user_id = ?'
+  ).bind(loanId, userId).first();
+}
+
+export async function createEmiLoan(db: D1Database, userId: number, data: any) {
+  const result = await db.prepare(`
+    INSERT INTO emi_loans (
+      user_id, loan_name, lender, principal, interest_rate,
+      emi_amount, total_months, paid_months, due_day, start_date, active, notes
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).bind(
+    userId,
+    data.loan_name,
+    data.lender || '',
+    data.principal ?? 0,
+    data.interest_rate ?? 0,
+    data.emi_amount ?? 0,
+    data.total_months ?? 12,
+    data.paid_months ?? 0,
+    data.due_day ?? 5,
+    data.start_date || null,
+    data.active ?? 1,
+    data.notes || ''
+  ).run();
+  return result.meta?.last_row_id;
+}
+
+export async function updateEmiLoan(db: D1Database, loanId: number, userId: number, data: any) {
+  const result = await db.prepare(`
+    UPDATE emi_loans SET
+      loan_name = ?, lender = ?, principal = ?, interest_rate = ?,
+      emi_amount = ?, total_months = ?, paid_months = ?, due_day = ?,
+      start_date = ?, active = ?, notes = ?, updated_at = datetime('now')
+    WHERE id = ? AND user_id = ?
+  `).bind(
+    data.loan_name,
+    data.lender || '',
+    data.principal ?? 0,
+    data.interest_rate ?? 0,
+    data.emi_amount ?? 0,
+    data.total_months ?? 12,
+    data.paid_months ?? 0,
+    data.due_day ?? 5,
+    data.start_date || null,
+    data.active ?? 1,
+    data.notes || '',
+    loanId,
+    userId
+  ).run();
+  return result.meta?.changes || 0;
+}
+
+export async function deleteEmiLoan(db: D1Database, loanId: number, userId: number) {
+  const loan = await getEmiLoanById(db, loanId, userId);
+  if (!loan) return 0;
+
+  const results = await db.batch([
+    db.prepare('DELETE FROM emi_payments WHERE loan_id = ?').bind(loanId),
+    db.prepare('DELETE FROM emi_loans WHERE id = ? AND user_id = ?').bind(loanId, userId),
+  ]);
+  return results[1]?.meta?.changes || 0;
+}
+
+export async function getEmiPayments(db: D1Database, userId: number) {
+  const result = await db.prepare(`
+    SELECT p.*, l.loan_name, l.lender
+    FROM emi_payments p
+    JOIN emi_loans l ON p.loan_id = l.id
+    WHERE l.user_id = ?
+    ORDER BY p.paid_date DESC, p.id DESC
+  `).bind(userId).all();
+  return result.results;
+}
+
+export async function payEmiInstallment(
+  db: D1Database,
+  loanId: number,
+  userId: number,
+  nextPaidMonths: number,
+  nextActive: number,
+  paymentData: { amount: number; paid_date: string; installment_no: number; note: string }
+) {
+  const results = await db.batch([
+    db.prepare(`
+      INSERT INTO emi_payments (loan_id, amount, paid_date, installment_no, note)
+      VALUES (?, ?, ?, ?, ?)
+    `).bind(loanId, paymentData.amount, paymentData.paid_date, paymentData.installment_no, paymentData.note || ''),
+    db.prepare(`
+      UPDATE emi_loans SET paid_months = ?, active = ?, updated_at = datetime('now')
+      WHERE id = ? AND user_id = ?
+    `).bind(nextPaidMonths, nextActive, loanId, userId),
+  ]);
+  return results[0]?.meta?.last_row_id;
+}
+
+export async function deleteEmiPayment(db: D1Database, paymentId: number, userId: number) {
+  const existing = (await db.prepare(`
+    SELECT p.loan_id, l.paid_months, l.total_months
+    FROM emi_payments p
+    JOIN emi_loans l ON p.loan_id = l.id
+    WHERE p.id = ? AND l.user_id = ?
+  `).bind(paymentId, userId).first()) as any;
+  if (!existing) return 0;
+
+  const newPaid = Math.max(0, Number(existing.paid_months || 0) - 1);
+  const newActive = newPaid < Number(existing.total_months || 1) ? 1 : 0;
+  await db.batch([
+    db.prepare('DELETE FROM emi_payments WHERE id = ?').bind(paymentId),
+    db.prepare('UPDATE emi_loans SET paid_months = ?, active = ?, updated_at = datetime(\'now\') WHERE id = ? AND user_id = ?')
+      .bind(newPaid, newActive, existing.loan_id, userId),
+  ]);
+  return 1;
+}
+
+// ==========================================
+// Warranty & Expiry Tracker Helper Methods
+// ==========================================
+
+export async function getWarrantyItems(db: D1Database, userId: number) {
+  const result = await db.prepare(`
+    SELECT * FROM warranty_items
+    WHERE user_id = ?
+    ORDER BY
+      CASE WHEN status = 'active' THEN 0 ELSE 1 END ASC,
+      expiry_date ASC,
+      id DESC
+  `).bind(userId).all();
+  return result.results;
+}
+
+export async function getWarrantyItemById(db: D1Database, itemId: number, userId: number) {
+  return await db.prepare(
+    'SELECT * FROM warranty_items WHERE id = ? AND user_id = ?'
+  ).bind(itemId, userId).first();
+}
+
+export async function createWarrantyItem(db: D1Database, userId: number, data: any) {
+  const result = await db.prepare(`
+    INSERT INTO warranty_items (
+      user_id, item_name, category, brand, model_or_ref,
+      purchase_date, expiry_date, purchase_price, seller,
+      service_contact, remind_days, status, notes
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).bind(
+    userId,
+    data.item_name,
+    data.category || 'appliance',
+    data.brand || '',
+    data.model_or_ref || '',
+    data.purchase_date || null,
+    data.expiry_date,
+    data.purchase_price ?? 0,
+    data.seller || '',
+    data.service_contact || '',
+    data.remind_days ?? 30,
+    data.status || 'active',
+    data.notes || ''
+  ).run();
+  return result.meta?.last_row_id;
+}
+
+export async function updateWarrantyItem(db: D1Database, itemId: number, userId: number, data: any) {
+  const result = await db.prepare(`
+    UPDATE warranty_items SET
+      item_name = ?, category = ?, brand = ?, model_or_ref = ?,
+      purchase_date = ?, expiry_date = ?, purchase_price = ?, seller = ?,
+      service_contact = ?, remind_days = ?, status = ?, notes = ?,
+      updated_at = datetime('now')
+    WHERE id = ? AND user_id = ?
+  `).bind(
+    data.item_name,
+    data.category || 'appliance',
+    data.brand || '',
+    data.model_or_ref || '',
+    data.purchase_date || null,
+    data.expiry_date,
+    data.purchase_price ?? 0,
+    data.seller || '',
+    data.service_contact || '',
+    data.remind_days ?? 30,
+    data.status || 'active',
+    data.notes || '',
+    itemId,
+    userId
+  ).run();
+  return result.meta?.changes || 0;
+}
+
+export async function setWarrantyStatus(db: D1Database, itemId: number, userId: number, status: string) {
+  const result = await db.prepare(
+    "UPDATE warranty_items SET status = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ?"
+  ).bind(status, itemId, userId).run();
+  return result.meta?.changes || 0;
+}
+
+export async function renewWarrantyItem(
+  db: D1Database,
+  itemId: number,
+  userId: number,
+  newExpiryDate: string,
+  newPurchaseDate?: string | null,
+  noteAppend?: string
+) {
+  if (noteAppend) {
+    const result = await db.prepare(`
+      UPDATE warranty_items SET
+        expiry_date = ?,
+        purchase_date = COALESCE(?, purchase_date),
+        status = 'active',
+        notes = CASE WHEN trim(notes) = '' THEN ? ELSE notes || char(10) || ? END,
+        updated_at = datetime('now')
+      WHERE id = ? AND user_id = ?
+    `).bind(newExpiryDate, newPurchaseDate || null, noteAppend, noteAppend, itemId, userId).run();
+    return result.meta?.changes || 0;
+  }
+
+  const result = await db.prepare(`
+    UPDATE warranty_items SET
+      expiry_date = ?,
+      purchase_date = COALESCE(?, purchase_date),
+      status = 'active',
+      updated_at = datetime('now')
+    WHERE id = ? AND user_id = ?
+  `).bind(newExpiryDate, newPurchaseDate || null, itemId, userId).run();
+  return result.meta?.changes || 0;
+}
+
+export async function deleteWarrantyItem(db: D1Database, itemId: number, userId: number) {
+  const result = await db.prepare(
+    'DELETE FROM warranty_items WHERE id = ? AND user_id = ?'
+  ).bind(itemId, userId).run();
+  return result.meta?.changes || 0;
+}
+
 
 

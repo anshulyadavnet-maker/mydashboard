@@ -2,6 +2,7 @@
 import Layout from '../components/Layout.astro';
 import { getDB, getExpenses, recordToolUsageBackground } from '../lib/db';
 import { getLocalDateString } from '../lib/milk';
+import { WEEKDAY_COLORS, getWeekdayInfo, isLightHex } from '../lib/expenseColors';
 
 const user = Astro.locals.user;
 const isLoggedIn = !!user;
@@ -100,6 +101,16 @@ const monthName = monthNames[month - 1];
             Total: ₹{totalMonthExpense.toFixed(2)}
           </div>
         </div>
+        <div class="flex gap-1 flex-wrap mt-2 pt-2" style="border-top: 1px solid var(--border-color);">
+          {WEEKDAY_COLORS.map(d => (
+            <span
+              class="day-color-pill"
+              style={`background: ${d.hex}; color: ${isLightHex(d.hex) ? '#111827' : '#ffffff'};`}
+            >
+              {d.short}
+            </span>
+          ))}
+        </div>
       </div>
 
       <div id="expenseList">
@@ -108,17 +119,23 @@ const monthName = monthNames[month - 1];
             <h5 class="text-muted">No expenses recorded for this month.</h5>
           </div>
         ) : (
-          sortedDates.map(date => (
+          sortedDates.map(date => {
+            const dayInfo = getWeekdayInfo(date);
+            const pillTextColor = isLightHex(dayInfo.hex) ? '#111827' : '#ffffff';
+            return (
             <div class="expense-day-group mb-4">
-              <div class="text-xs fw-bold text-muted mb-2 px-1 uppercase" style="letter-spacing:0.05em;">
-                {new Date(date + 'T00:00:00Z').toLocaleDateString('en-IN', { timeZone: 'UTC', weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
+              <div class="text-xs fw-bold text-muted mb-2 px-1 uppercase flex items-center gap-2" style="letter-spacing:0.05em;">
+                <span class="day-color-pill" style={`background:${dayInfo.hex}; color:${pillTextColor};`}>
+                  {dayInfo.short}
+                </span>
+                <span>{new Date(date + 'T00:00:00Z').toLocaleDateString('en-IN', { timeZone: 'UTC', year: 'numeric', month: 'long', day: 'numeric' })}</span>
               </div>
               <div class="glass-card overflow-hidden">
                 <table class="w-100">
                   <tbody>
                     {groupedExpenses[date].map(exp => (
-                      <tr class="expense-row" data-exp={JSON.stringify(exp)}>
-                        <td style={`width: 4px; background: ${exp.color || '#e11d48'}; padding:0;`}></td>
+                      <tr class="expense-row" data-id={exp.id}>
+                        <td style={`width: 5px; background: ${dayInfo.hex}; padding:0;`}></td>
                         <td class="p-3">
                           <div class="fw-bold">{exp.category}</div>
                           {exp.note && <div class="text-xs text-muted">{exp.note}</div>}
@@ -132,9 +149,12 @@ const monthName = monthNames[month - 1];
                 </table>
               </div>
             </div>
-          ))
+            );
+          })
         )}
       </div>
+
+      <script type="application/json" id="expensesDataJson" set:html={JSON.stringify(expenses).replace(/</g, '\\u003c')}></script>
 
       <!-- Add/Edit Modal -->
       <div class="modal-overlay" id="expenseModal" style="display:none;">
@@ -168,20 +188,13 @@ const monthName = monthNames[month - 1];
               </div>
 
               <div class="row mb-3">
-                <div class="col-6">
+                <div class="col-7">
                   <label class="form-label" for="expDate">Date</label>
                   <input type="date" id="expDate" name="expense_date" class="form-control" value={getLocalDateString(new Date())} required>
                 </div>
-                <div class="col-6">
-                  <label class="form-label">Color Theme</label>
-                  <div class="color-picker-grid">
-                    {['#ffffff', '#ff8a80', '#ffd180', '#ffff8d', '#ccff90', '#a7ffeb', '#80d8ff', '#cfd8dc'].map(c => (
-                      <label class="color-option">
-                        <input type="radio" name="color" value={c} checked={c === '#ffffff'}>
-                        <span class="color-circle" style={`background:${c}`}></span>
-                      </label>
-                    ))}
-                  </div>
+                <div class="col-5">
+                  <label class="form-label">Day Color (Auto)</label>
+                  <div id="expAutoDayBadge" class="auto-day-box">Auto by weekday</div>
                 </div>
               </div>
 
@@ -221,7 +234,7 @@ const monthName = monthNames[month - 1];
           <div class="highlight-box">
             <h3 class="h6 fw-bold mb-2">💰 Real-Time Cash Tracking</h3>
             <p class="text-xs text-muted leading-relaxed" style="margin: 0;">
-              Record cash expenses instantly. Log description, amount, date, and assign custom color coding to each transaction.
+              Record cash expenses instantly. Log description, amount, and date with automatic 7-day weekday color coding for quick scanning.
             </p>
           </div>
           <div class="highlight-box">
@@ -268,9 +281,34 @@ const monthName = monthNames[month - 1];
 </Layout>
 
 <script>
+  import { getWeekdayInfo, isLightHex } from '../lib/expenseColors';
+
   const modal = document.getElementById('expenseModal');
   const form = document.getElementById('expForm') as HTMLFormElement;
   const addBtn = document.getElementById('addExpenseBtn');
+  const expDateInput = document.getElementById('expDate') as HTMLInputElement | null;
+  const expAutoDayBadge = document.getElementById('expAutoDayBadge') as HTMLElement | null;
+
+  const expensesMap = new Map<string, any>();
+  const expensesJsonEl = document.getElementById('expensesDataJson');
+  if (expensesJsonEl?.textContent) {
+    try {
+      const parsed = JSON.parse(expensesJsonEl.textContent);
+      if (Array.isArray(parsed)) {
+        parsed.forEach((exp) => expensesMap.set(String(exp.id), exp));
+      }
+    } catch {}
+  }
+
+  function updateAutoDayBadge(dateStr?: string) {
+    if (!expAutoDayBadge) return;
+    const info = getWeekdayInfo(dateStr);
+    expAutoDayBadge.textContent = `${info.name}`;
+    expAutoDayBadge.style.background = info.hex;
+    expAutoDayBadge.style.color = isLightHex(info.hex) ? '#111827' : '#ffffff';
+  }
+
+  expDateInput?.addEventListener('change', () => updateAutoDayBadge(expDateInput.value));
 
   function showModal() { modal!.style.display = 'flex'; }
   function hideModal() { modal!.style.display = 'none'; }
@@ -282,24 +320,24 @@ const monthName = monthNames[month - 1];
     (document.getElementById('expId') as HTMLInputElement).value = '';
     const now = new Date();
     const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-    (document.getElementById('expDate') as HTMLInputElement).value = localToday;
+    if (expDateInput) expDateInput.value = localToday;
+    updateAutoDayBadge(localToday);
     document.getElementById('expDelBtn')!.style.display = 'none';
     showModal();
   });
 
   document.querySelectorAll('.expense-row').forEach(row => {
     row.addEventListener('click', () => {
-      const exp = JSON.parse(row.getAttribute('data-exp')!);
+      const exp = expensesMap.get(row.getAttribute('data-id') || '');
+      if (!exp) return;
       document.getElementById('expModalTitle')!.textContent = 'Edit Expense';
       (document.getElementById('expAction') as HTMLInputElement).value = 'update';
       (document.getElementById('expId') as HTMLInputElement).value = exp.id;
       (document.getElementById('expAmount') as HTMLInputElement).value = exp.amount;
       (document.getElementById('expCategory') as HTMLInputElement).value = exp.category;
       (document.getElementById('expNote') as HTMLInputElement).value = exp.note || '';
-      (document.getElementById('expDate') as HTMLInputElement).value = exp.expense_date;
-      
-      const radio = form.querySelector(`input[name="color"][value="${exp.color || '#ffffff'}"]`) as HTMLInputElement;
-      if (radio) radio.checked = true;
+      if (expDateInput) expDateInput.value = exp.expense_date;
+      updateAutoDayBadge(exp.expense_date);
 
       document.getElementById('expDelBtn')!.style.display = 'block';
       showModal();
@@ -370,9 +408,9 @@ const monthName = monthNames[month - 1];
     document.querySelectorAll('.expense-day-group').forEach(group => {
       let groupHasVisible = false;
       group.querySelectorAll('.expense-row').forEach(row => {
-        const exp = JSON.parse(row.getAttribute('data-exp')!);
-        const matches = (exp.category?.toLowerCase() || '').includes(query) || 
-                        (exp.note?.toLowerCase() || '').includes(query);
+        const exp = expensesMap.get(row.getAttribute('data-id') || '');
+        const matches = (exp?.category?.toLowerCase() || '').includes(query) || 
+                        (exp?.note?.toLowerCase() || '').includes(query);
         (row as HTMLElement).style.display = matches ? 'table-row' : 'none';
         if (matches) groupHasVisible = true;
       });
@@ -389,29 +427,25 @@ const monthName = monthNames[month - 1];
   .expense-row:hover {
     background: rgba(255,255,255,0.03);
   }
-  .color-picker-grid {
-    display: grid;
-    grid-template-columns: repeat(8, 1fr);
-    gap: 0.5rem;
+  .day-color-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.14rem 0.48rem;
+    border-radius: 999px;
+    font-size: 0.65rem;
+    font-weight: 800;
+    letter-spacing: 0.04em;
   }
-  .color-option {
-    cursor: pointer;
-    position: relative;
-  }
-  .color-option input {
-    position: absolute;
-    opacity: 0;
-  }
-  .color-circle {
-    display: block;
-    width: 100%;
-    aspect-ratio: 1;
-    border-radius: 50%;
-    border: 2px solid transparent;
-    transition: all 0.2s;
-  }
-  .color-option input:checked + .color-circle {
-    border-color: var(--accent-primary);
-    transform: scale(1.1);
+  .auto-day-box {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 38px;
+    border-radius: var(--radius-sm);
+    font-size: 0.82rem;
+    font-weight: 700;
+    padding: 0 0.75rem;
+    background: rgba(148, 163, 184, 0.16);
+    color: var(--text-primary);
   }
 </style>
