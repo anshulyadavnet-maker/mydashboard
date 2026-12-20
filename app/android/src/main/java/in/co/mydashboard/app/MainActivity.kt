@@ -8,7 +8,10 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
+import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -26,6 +29,9 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 
 class MainActivity : AppCompatActivity() {
@@ -36,12 +42,24 @@ class MainActivity : AppCompatActivity() {
     private lateinit var offlineWebView: WebView
     private lateinit var lockOverlay: LinearLayout
     private lateinit var lockMessage: TextView
-    private lateinit var floatingChip: Button
 
     private lateinit var appLockManager: AppLockManager
     private lateinit var cacheManager: OfflineCacheManager
 
     private var showingOffline = false
+    private var lockVisible = false
+
+    // 3-finger quick tap tracking to open Offline Snapshot & Lock settings while online
+    private var gestureStartMs: Long = 0L
+    private var maxPointersInGesture: Int = 0
+    private var triggeredThreeFinger: Boolean = false
+
+    private fun dp(value: Int): Int =
+        TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            value.toFloat(),
+            resources.displayMetrics
+        ).toInt()
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,6 +71,12 @@ class MainActivity : AppCompatActivity() {
             WindowManager.LayoutParams.FLAG_SECURE
         )
 
+        // Ensure crisp white icons on dark status & navigation bars
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+
         appLockManager = AppLockManager(this)
         cacheManager = OfflineCacheManager(this)
 
@@ -60,7 +84,16 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.parseColor("#0A0A0B"))
         }
 
-        // 1. Live WebView (NO JavaScriptInterface attached to remote web content)
+        // Prevent Android 15 edge-to-edge status bar, gesture bar, and keyboard from overlapping content
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime()
+            )
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
+
+        // 1. Clean full-area Live WebView (NO top bar, NO floating button, NO JS bridge)
         liveWebView = WebView(this).apply {
             setBackgroundColor(Color.parseColor("#0A0A0B"))
             configureWebSettings(settings, isOfflineAsset = false)
@@ -86,7 +119,13 @@ class MainActivity : AppCompatActivity() {
                 )
             )
         }
-        root.addView(swipeRefresh)
+        root.addView(
+            swipeRefresh,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
 
         // 2. Dedicated local Offline Snapshot Viewer WebView (strictly isolated bridge)
         offlineWebView = WebView(this).apply {
@@ -106,33 +145,26 @@ class MainActivity : AppCompatActivity() {
             )
             loadUrl("file:///android_asset/offline/index.html")
         }
-        root.addView(offlineWebView)
+        root.addView(
+            offlineWebView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
 
-        // 3. Subtle floating Offline Cache chip (bottom-right, above nav)
-        floatingChip = Button(this).apply {
-            text = "📦 Offline"
-            textSize = 11f
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#CC13151A"))
-            setPadding(24, 10, 24, 10)
-            alpha = 0.88f
-            setOnClickListener { openOfflineView() }
-        }
-        val chipParams = FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM or Gravity.END
-        ).apply {
-            bottomMargin = 165
-            rightMargin = 28
-        }
-        root.addView(floatingChip, chipParams)
-
-        // 4. Native App Lock Overlay
+        // 3. Native App Lock Overlay
         lockOverlay = buildLockOverlay()
-        root.addView(lockOverlay)
+        root.addView(
+            lockOverlay,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
 
         setContentView(root)
+        ViewCompat.requestApplyInsets(root)
 
         // Persist cookies across app restarts
         CookieManager.getInstance().apply {
@@ -153,12 +185,60 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
+        // One-time subtle tip for discovering 3-finger Offline Snapshot gesture
+        val prefs = getSharedPreferences("mydashboard_ui_prefs", Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("three_finger_tip_shown", false)) {
+            prefs.edit().putBoolean("three_finger_tip_shown", true).apply()
+            Toast.makeText(
+                this,
+                "Tip: 3-finger tap anytime to open Offline Cache & Lock settings",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+
         // Initial load (offline snapshot immediately if no internet)
         if (isOnline()) {
             liveWebView.loadUrl(OfflineCacheManager.BASE_URL)
         } else {
             openOfflineView()
         }
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (!showingOffline && !lockVisible) {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    gestureStartMs = SystemClock.elapsedRealtime()
+                    maxPointersInGesture = 1
+                    triggeredThreeFinger = false
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    if (ev.pointerCount > maxPointersInGesture) {
+                        maxPointersInGesture = ev.pointerCount
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    val elapsed = SystemClock.elapsedRealtime() - gestureStartMs
+                    val isThreeFingerTap = maxPointersInGesture == 3 && !triggeredThreeFinger && elapsed in 1L..550L
+                    maxPointersInGesture = 0
+                    if (isThreeFingerTap) {
+                        triggeredThreeFinger = true
+                        val cancelEvent = MotionEvent.obtain(ev).apply {
+                            action = MotionEvent.ACTION_CANCEL
+                        }
+                        super.dispatchTouchEvent(cancelEvent)
+                        cancelEvent.recycle()
+                        openOfflineView()
+                        return true
+                    }
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    maxPointersInGesture = 0
+                    triggeredThreeFinger = false
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     override fun onStart() {
@@ -182,7 +262,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setBackgroundColor(Color.parseColor("#0A0A0B"))
-            setPadding(48, 48, 48, 48)
+            setPadding(dp(24), dp(24), dp(24), dp(24))
             visibility = View.GONE
             isClickable = true
             isFocusable = true
@@ -197,14 +277,14 @@ class MainActivity : AppCompatActivity() {
             textSize = 20f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setPadding(0, 20, 0, 8)
+            setPadding(0, dp(12), 0, dp(6))
         }
         lockMessage = TextView(this).apply {
             text = "Verify with fingerprint, face, or device PIN to continue."
             textSize = 13f
             setTextColor(Color.parseColor("#94A3B8"))
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 32)
+            setPadding(0, 0, 0, dp(20))
         }
         val unlockBtn = Button(this).apply {
             text = "Unlock"
@@ -220,13 +300,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showLockOverlay() {
+        lockVisible = true
         lockOverlay.visibility = View.VISIBLE
-        floatingChip.visibility = View.GONE
     }
 
     private fun hideLockOverlay() {
+        lockVisible = false
         lockOverlay.visibility = View.GONE
-        floatingChip.visibility = if (showingOffline) View.GONE else View.VISIBLE
     }
 
     private fun promptUnlock() {
@@ -312,7 +392,6 @@ class MainActivity : AppCompatActivity() {
     private fun openOfflineView() {
         showingOffline = true
         swipeRefresh.visibility = View.GONE
-        floatingChip.visibility = View.GONE
         offlineWebView.visibility = View.VISIBLE
         refreshOfflineUi()
     }
@@ -321,7 +400,6 @@ class MainActivity : AppCompatActivity() {
         showingOffline = false
         offlineWebView.visibility = View.GONE
         swipeRefresh.visibility = View.VISIBLE
-        floatingChip.visibility = View.VISIBLE
         if (isOnline() && (liveWebView.url.isNullOrBlank() || liveWebView.url == "about:blank")) {
             liveWebView.loadUrl(OfflineCacheManager.BASE_URL)
         }
