@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <!-- Matches public/favicon.svg scaled into adaptive safe zone -->
+    <group
+        android:pivotX="256"
+        android:pivotY="256"
+        android:scaleX="0.62"
+        android:scaleY="0.62">
+        <path
+            android:pathData="M146,162 A16,16 0 0,1 162,146 H230 A16,16 0 0,1 246,162 V230 A16,16 0 0,1 230,246 H162 A16,16 0 0,1 146,230 Z"
+            android:fillColor="#3B82F6" />
+        <path
+            android:pathData="M266,162 A16,16 0 0,1 282,146 H350 A16,16 0 0,1 366,162 V230 A16,16 0 0,1 350,246 H282 A16,16 0 0,1 266,230 Z"
+            android:fillColor="#0D9488" />
+        <path
+            android:pathData="M146,282 A16,16 0 0,1 162,266 H230 A16,16 0 0,1 246,282 V350 A16,16 0 0,1 230,366 H162 A16,16 0 0,1 146,350 Z"
+            android:fillColor="#1D4ED8" />
+        <path
+            android:pathData="M266,282 A16,16 0 0,1 282,266 H350 A16,16 0 0,1 366,282 V350 A16,16 0 0,1 350,366 H282 A16,16 0 0,1 266,350 Z"
+            android:fillColor="#2563EB" />
+        <!-- Mini chart bars inside top-right tile -->
+        <path android:fillColor="#FFFFFF" android:pathData="M286,205h10v25h-10z" />
+        <path android:fillColor="#FFFFFF" android:pathData="M306,190h10v40h-10z" />
+        <path android:fillColor="#FFFFFF" android:pathData="M326,172h10v58h-10z" />
+    </group>
+</vector>

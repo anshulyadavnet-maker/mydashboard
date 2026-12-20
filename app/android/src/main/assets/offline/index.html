@@ -1,0 +1,551 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+  <title>Offline Snapshot — My Dashboard</title>
+  <style>
+    :root {
+      --bg: #0a0a0b;
+      --surface: #13151a;
+      --surface2: #1c1f26;
+      --border: #262b35;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #0d9488;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+      --ok: #10b981;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding-bottom: 32px;
+    }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(19, 21, 26, 0.96);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 14px;
+    }
+    .hdr-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .title {
+      font-size: 1rem;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .pill-offline {
+      font-size: 0.65rem;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(245, 158, 11, 0.18);
+      color: #fbbf24;
+      border: 1px solid rgba(245, 158, 11, 0.35);
+    }
+    .meta {
+      font-size: 0.72rem;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+    .btn-row {
+      display: flex;
+      gap: 6px;
+      margin-top: 8px;
+      flex-wrap: wrap;
+    }
+    button {
+      border: 1px solid var(--border);
+      background: var(--surface2);
+      color: var(--text);
+      padding: 7px 11px;
+      border-radius: 8px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    button.danger {
+      color: #f87171;
+      border-color: rgba(239, 68, 68, 0.35);
+    }
+    .tabs {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      padding: 10px 14px 4px;
+      scrollbar-width: none;
+    }
+    .tabs::-webkit-scrollbar { display: none; }
+    .tab {
+      white-space: nowrap;
+      flex-shrink: 0;
+      padding: 6px 11px;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .tab.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .search-wrap { padding: 8px 14px; }
+    input[type="search"] {
+      width: 100%;
+      padding: 9px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 0.85rem;
+      outline: none;
+    }
+    input[type="search"]:focus { border-color: var(--accent); }
+    main { padding: 4px 14px 20px; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 13px;
+      margin-bottom: 10px;
+      border-left: 4px solid var(--accent);
+    }
+    .card-hdr {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 8px;
+    }
+    .card-title {
+      font-weight: 700;
+      font-size: 0.92rem;
+      word-break: break-word;
+    }
+    .badge {
+      font-size: 0.68rem;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      white-space: nowrap;
+      flex-shrink: 0;
+      background: rgba(13, 148, 136, 0.16);
+      color: #5eead4;
+    }
+    .badge.warn { background: rgba(245, 158, 11, 0.18); color: #fbbf24; }
+    .badge.danger { background: rgba(239, 68, 68, 0.18); color: #f87171; }
+    .badge.ok { background: rgba(16, 185, 129, 0.18); color: #34d399; }
+    .card-body {
+      font-size: 0.82rem;
+      color: #cbd5e1;
+      margin-top: 6px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      line-height: 1.45;
+    }
+    .card-sub {
+      font-size: 0.74rem;
+      color: var(--muted);
+      margin-top: 6px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .tag {
+      font-size: 0.68rem;
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      padding: 1px 6px;
+      border-radius: 6px;
+      color: var(--muted);
+    }
+    .summary-box {
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+      font-size: 0.82rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .empty {
+      text-align: center;
+      padding: 36px 16px;
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+    .note-box {
+      margin: 8px 14px 0;
+      padding: 8px 11px;
+      border-radius: 8px;
+      background: rgba(59, 130, 246, 0.12);
+      border: 1px solid rgba(59, 130, 246, 0.3);
+      font-size: 0.75rem;
+      color: #93c5fd;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="hdr-top">
+      <div class="title">📦 Offline Snapshot <span class="pill-offline">READ-ONLY</span></div>
+      <button id="backOnlineBtn" class="primary">↩ Live Site</button>
+    </div>
+    <div class="meta" id="syncMeta">Loading cached snapshot...</div>
+    <div class="btn-row">
+      <button id="syncNowBtn">🔄 Sync Cache Now</button>
+      <button id="lockToggleBtn">🔐 Lock: ON</button>
+      <button id="clearCacheBtn" class="danger">🗑️ Clear Cache</button>
+    </div>
+  </header>
+
+  <div class="note-box">
+    Password Vault is intentionally excluded from offline JSON cache for security. Open the Live Site online to unlock Vault or make edits.
+  </div>
+
+  <div class="tabs" id="tabs"></div>
+  <div class="search-wrap">
+    <input type="search" id="searchInput" placeholder="Search cached items...">
+  </div>
+  <main id="content"></main>
+
+  <script>
+    const TOOLS = [
+      { id: 'notes', label: '📝 Notes' },
+      { id: 'expenses', label: '💸 Expenses' },
+      { id: 'udhar', label: '🤝 Udhar/EMI' },
+      { id: 'warranty', label: '🛡️ Warranty' },
+      { id: 'vehicles', label: '🚗 Vehicles' },
+      { id: 'milk', label: '🥛 Milk' },
+      { id: 'habits', label: '⚡ Habits' },
+      { id: 'cylinder', label: '🔥 Cylinder' },
+      { id: 'newspaper', label: '📰 Newspaper' },
+      { id: 'tuition', label: '🎓 Tuition' },
+      { id: 'rent', label: '🏠 Rent' },
+      { id: 'subscriptions', label: '💳 Subs' },
+    ];
+
+    let activeTool = 'notes';
+    let currentItems = [];
+
+    function esc(v) {
+      return String(v ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function safeColor(c, fallback) {
+      return /^#[0-9a-fA-F]{3,8}$/.test(String(c || '')) ? String(c) : fallback;
+    }
+
+    function daysUntil(dateStr) {
+      if (!dateStr) return null;
+      const ms = new Date(dateStr + 'T00:00:00Z').getTime();
+      if (isNaN(ms)) return null;
+      const now = new Date();
+      const todayMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+      return Math.ceil((ms - todayMs) / 86400000);
+    }
+
+    function expiryBadge(dateStr, warnDays = 30) {
+      const d = daysUntil(dateStr);
+      if (d === null) return '';
+      if (d < 0) return `<span class="badge danger">EXPIRED ${Math.abs(d)}d</span>`;
+      if (d === 0) return `<span class="badge danger">DUE TODAY</span>`;
+      if (d <= warnDays) return `<span class="badge warn">${d}d left</span>`;
+      return `<span class="badge ok">${d}d left</span>`;
+    }
+
+    function bridge() {
+      return window.OfflineBridge || null;
+    }
+
+    function refreshMeta() {
+      const b = bridge();
+      if (!b) {
+        document.getElementById('syncMeta').textContent = 'Preview mode (no native bridge)';
+        return;
+      }
+      try {
+        const meta = JSON.parse(b.getCacheMeta() || '{}');
+        const ts = meta.lastSync ? new Date(meta.lastSync).toLocaleString() : 'Never synced yet';
+        const lockOn = b.isAppLockEnabled();
+        document.getElementById('lockToggleBtn').textContent = lockOn ? '🔐 Lock: ON' : '🔓 Lock: OFF';
+        document.getElementById('syncMeta').textContent =
+          `Last sync: ${ts} • ${meta.totalToolsCached || 0}/${TOOLS.length} tools cached`;
+      } catch {
+        document.getElementById('syncMeta').textContent = 'Cache status unavailable';
+      }
+    }
+
+    function renderTabs() {
+      const tabsEl = document.getElementById('tabs');
+      tabsEl.innerHTML = TOOLS.map((t) =>
+        `<button class="tab ${t.id === activeTool ? 'active' : ''}" data-tool="${t.id}">${t.label}</button>`
+      ).join('');
+      tabsEl.querySelectorAll('.tab').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          activeTool = btn.dataset.tool;
+          renderTabs();
+          loadTool(activeTool);
+        });
+      });
+    }
+
+    function loadTool(tool) {
+      const b = bridge();
+      if (!b) {
+        currentItems = [];
+        renderItems();
+        return;
+      }
+      try {
+        const raw = b.getToolJson(tool);
+        const parsed = raw ? JSON.parse(raw) : { items: [] };
+        currentItems = Array.isArray(parsed.items) ? parsed.items : [];
+      } catch {
+        currentItems = [];
+      }
+      renderItems();
+    }
+
+    function renderItems() {
+      const content = document.getElementById('content');
+      const q = (document.getElementById('searchInput').value || '').trim().toLowerCase();
+      const filtered = q
+        ? currentItems.filter((it) => JSON.stringify(it).toLowerCase().includes(q))
+        : currentItems;
+
+      if (!filtered.length) {
+        content.innerHTML = `<div class="empty">No cached entries found for <b>${esc(activeTool)}</b>.<br><br>Tap <b>Sync Cache Now</b> when online while logged in.</div>`;
+        return;
+      }
+
+      let html = '';
+      if (activeTool === 'expenses') {
+        const total = filtered.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+        html += `<div class="summary-box"><span>${filtered.length} entries</span><strong>Total: ₹${total.toFixed(0)}</strong></div>`;
+      } else if (activeTool === 'udhar') {
+        const lent = filtered.filter((r) => r.record_type === 'udhar' && r.status !== 'settled' && r.direction === 'lent')
+          .reduce((s, r) => s + Math.max(0, (Number(r.principal) || 0) - (r.payments || []).reduce((p, x) => p + (Number(x.amount) || 0), 0)), 0);
+        const bor = filtered.filter((r) => r.record_type === 'udhar' && r.status !== 'settled' && r.direction === 'borrowed')
+          .reduce((s, r) => s + Math.max(0, (Number(r.principal) || 0) - (r.payments || []).reduce((p, x) => p + (Number(x.amount) || 0), 0)), 0);
+        html += `<div class="summary-box"><span style="color:#34d399;">Lena: ₹${lent.toFixed(0)}</span><span style="color:#f87171;">Dena: ₹${bor.toFixed(0)}</span></div>`;
+      }
+
+      for (const it of filtered) {
+        html += renderCard(activeTool, it);
+      }
+      content.innerHTML = html;
+    }
+
+    function renderCard(tool, it) {
+      switch (tool) {
+        case 'notes': {
+          const col = safeColor(it.color, '#d97706');
+          const tags = Array.isArray(it.tags) ? it.tags.map((t) => `<span class="tag">#${esc(t)}</span>`).join('') : '';
+          return `<div class="card" style="border-left-color:${col}">
+            <div class="card-hdr"><div class="card-title">${esc(it.title || 'Untitled Note')}</div></div>
+            <div class="card-body">${esc(it.content || '')}</div>
+            <div class="card-sub">${tags}<span>${esc((it.updated_at || it.created_at || '').slice(0, 10))}</span></div>
+          </div>`;
+        }
+        case 'expenses': {
+          const col = safeColor(it.color, '#e11d48');
+          return `<div class="card" style="border-left-color:${col}">
+            <div class="card-hdr">
+              <div class="card-title">${esc(it.category || 'Expense')}</div>
+              <span class="badge warn">₹${Number(it.amount || 0).toFixed(0)}</span>
+            </div>
+            ${it.note ? `<div class="card-body">${esc(it.note)}</div>` : ''}
+            <div class="card-sub"><span>📅 ${esc(it.expense_date)}</span></div>
+          </div>`;
+        }
+        case 'udhar': {
+          if (it.record_type === 'emi') {
+            return `<div class="card" style="border-left-color:#14b8a6">
+              <div class="card-hdr">
+                <div class="card-title">🏦 ${esc(it.loan_name)}</div>
+                <span class="badge">${esc(it.paid_months)}/${esc(it.total_months)} paid</span>
+              </div>
+              <div class="card-sub">
+                <span>${esc(it.lender || '')}</span>
+                <span>₹${Number(it.emi_amount || 0).toFixed(0)}/mo</span>
+                <span>Due day ${esc(it.due_day)}</span>
+              </div>
+            </div>`;
+          }
+          const paid = (it.payments || []).reduce((s, p) => s + (Number(p.amount) || 0), 0);
+          const rem = Math.max(0, (Number(it.principal) || 0) - paid);
+          const isLent = it.direction === 'lent';
+          return `<div class="card" style="border-left-color:${it.status === 'settled' ? '#64748b' : (isLent ? '#10b981' : '#e11d48')}">
+            <div class="card-hdr">
+              <div class="card-title">${isLent ? '↗' : '↙'} ${esc(it.person_name)}</div>
+              <span class="badge ${it.status === 'settled' ? 'ok' : (isLent ? 'ok' : 'danger')}">${it.status === 'settled' ? 'SETTLED' : '₹' + rem.toFixed(0)}</span>
+            </div>
+            <div class="card-sub">
+              <span>Total ₹${Number(it.principal || 0).toFixed(0)}</span>
+              <span>Paid ₹${paid.toFixed(0)}</span>
+              ${it.phone ? `<span>📞 ${esc(it.phone)}</span>` : ''}
+              ${it.due_date ? `<span>Due ${esc(it.due_date)}</span>` : ''}
+            </div>
+            ${it.notes ? `<div class="card-body">${esc(it.notes)}</div>` : ''}
+          </div>`;
+        }
+        case 'warranty':
+          return `<div class="card" style="border-left-color:#6366f1">
+            <div class="card-hdr">
+              <div class="card-title">${esc(it.item_name)}</div>
+              ${it.status === 'active' ? expiryBadge(it.expiry_date, it.remind_days || 30) : `<span class="badge">${esc(String(it.status).toUpperCase())}</span>`}
+            </div>
+            <div class="card-sub">
+              <span>${esc(it.category)}</span>
+              ${it.brand ? `<span>${esc(it.brand)}</span>` : ''}
+              ${it.model_or_ref ? `<span>Ref: ${esc(it.model_or_ref)}</span>` : ''}
+              <span>Exp: ${esc(it.expiry_date)}</span>
+              ${it.service_contact ? `<span>📞 ${esc(it.service_contact)}</span>` : ''}
+            </div>
+            ${it.notes ? `<div class="card-body">${esc(it.notes)}</div>` : ''}
+          </div>`;
+        case 'vehicles':
+          return `<div class="card" style="border-left-color:#f97316">
+            <div class="card-hdr">
+              <div class="card-title">${esc(it.name)} ${it.reg_number ? '(' + esc(it.reg_number) + ')' : ''}</div>
+              <span class="badge">${Number(it.current_km || 0)} km</span>
+            </div>
+            <div class="card-sub">
+              ${it.insurance_expiry ? `<span>Ins: ${esc(it.insurance_expiry)} ${expiryBadge(it.insurance_expiry, 30)}</span>` : ''}
+              ${it.puc_expiry ? `<span>PUC: ${esc(it.puc_expiry)} ${expiryBadge(it.puc_expiry, 30)}</span>` : ''}
+              ${it.next_service_date ? `<span>Svc: ${esc(it.next_service_date)}</span>` : ''}
+              <span>${(it.services || []).length} logs</span>
+            </div>
+          </div>`;
+        case 'milk': {
+          const totalL = (it.entries || []).reduce((s, e) => s + (Number(e.quantity) || 0), 0);
+          const totalPaid = (it.payments || []).reduce((s, p) => s + (Number(p.amount) || 0), 0);
+          return `<div class="card" style="border-left-color:#0284c7">
+            <div class="card-hdr">
+              <div class="card-title">${esc(it.milksupplier_name)} (${esc(it.category_name)})</div>
+              <span class="badge">${esc(it.month)}/${esc(it.year)}</span>
+            </div>
+            <div class="card-sub">
+              <span>Rate ₹${Number(it.rate || 0)}</span>
+              <span>Total ${totalL.toFixed(1)} L</span>
+              <span>Paid ₹${totalPaid.toFixed(0)}</span>
+            </div>
+          </div>`;
+        }
+        case 'habits': {
+          const doneCount = (it.logs || []).filter((l) => l.status === 'done').length;
+          return `<div class="card" style="border-left-color:${safeColor(it.color, '#06b6d4')}">
+            <div class="card-hdr">
+              <div class="card-title">${esc(it.icon || '⚡')} ${esc(it.title)}</div>
+              <span class="badge ok">${doneCount} done</span>
+            </div>
+            <div class="card-sub"><span>${esc(it.frequency)}</span>${it.reminder_time ? `<span>⏰ ${esc(it.reminder_time)}</span>` : ''}</div>
+          </div>`;
+        }
+        case 'cylinder':
+          return `<div class="card" style="border-left-color:#ea580c">
+            <div class="card-hdr">
+              <div class="card-title">${esc(it.provider)} ${it.placement_name ? '· ' + esc(it.placement_name) : ''}</div>
+              <span class="badge">${esc(it.status)}</span>
+            </div>
+            <div class="card-sub">
+              <span>Booked: ${esc(it.booking_date)}</span>
+              ${it.delivery_date ? `<span>Delivered: ${esc(it.delivery_date)}</span>` : ''}
+              <span>₹${Number(it.price || 0).toFixed(0)}</span>
+            </div>
+          </div>`;
+        case 'newspaper':
+          return `<div class="card" style="border-left-color:#0891b2">
+            <div class="card-hdr">
+              <div class="card-title">${esc(it.name)}</div>
+              <span class="badge">₹${Number(it.rate_weekday || 0)} / ₹${Number(it.rate_sunday || 0)}</span>
+            </div>
+            <div class="card-sub"><span>${(it.entries || []).length} entries</span><span>${(it.payments || []).length} payments</span></div>
+          </div>`;
+        case 'tuition':
+          return `<div class="card" style="border-left-color:#8b5cf6">
+            <div class="card-hdr">
+              <div class="card-title">${esc(it.student_name)}</div>
+              <span class="badge">₹${Number(it.fee_rate || 0)}</span>
+            </div>
+            <div class="card-sub"><span>${esc(it.subject || '')}</span><span>${esc(it.class_grade || '')}</span><span>${esc(it.billing_model)}</span></div>
+          </div>`;
+        case 'rent':
+          return `<div class="card" style="border-left-color:#db2777">
+            <div class="card-hdr">
+              <div class="card-title">${esc(it.property_name)}</div>
+              <span class="badge">₹${Number(it.monthly_rent || 0).toFixed(0)}/mo</span>
+            </div>
+            <div class="card-sub"><span>${esc(it.role)}</span><span>${esc(it.party_name || '')}</span><span>Due day ${esc(it.due_day)}</span></div>
+          </div>`;
+        case 'subscriptions':
+          return `<div class="card" style="border-left-color:#c084fc">
+            <div class="card-hdr">
+              <div class="card-title">${esc(it.name)}</div>
+              ${expiryBadge(it.next_renewal, it.remind_days || 7)}
+            </div>
+            <div class="card-sub"><span>₹${Number(it.amount || 0).toFixed(0)} / ${esc(it.billing_cycle)}</span><span>Next: ${esc(it.next_renewal)}</span></div>
+          </div>`;
+        default:
+          return `<div class="card"><div class="card-body">${esc(JSON.stringify(it, null, 2))}</div></div>`;
+      }
+    }
+
+    window.__onCacheUpdated = function () {
+      refreshMeta();
+      loadTool(activeTool);
+    };
+
+    document.getElementById('searchInput').addEventListener('input', renderItems);
+    document.getElementById('backOnlineBtn').addEventListener('click', () => bridge()?.closeOfflineView());
+    document.getElementById('syncNowBtn').addEventListener('click', () => {
+      document.getElementById('syncMeta').textContent = 'Syncing offline JSON cache...';
+      bridge()?.triggerSyncNow();
+    });
+    document.getElementById('lockToggleBtn').addEventListener('click', () => {
+      const b = bridge();
+      if (!b) return;
+      b.setAppLockEnabled(!b.isAppLockEnabled());
+      refreshMeta();
+    });
+    document.getElementById('clearCacheBtn').addEventListener('click', () => {
+      if (confirm('Clear all offline cached JSON snapshots on this device?')) {
+        bridge()?.clearCache();
+      }
+    });
+
+    renderTabs();
+    refreshMeta();
+    loadTool(activeTool);
+  </script>
+</body>
+</html>
