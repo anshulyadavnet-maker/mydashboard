@@ -596,46 +596,63 @@ const calculatorSchema = {
     cursor: pointer;
   }
 
-  /* Mobile: Zero-scroll, full height, keypad pinned right above bottom nav for thumb reach */
+  /* Mobile: Zero-scroll, exact viewport bounds pinned above bottom nav (never overlaps buttons) */
   @media (max-width: 768px) {
     body:has(.calc-shell) {
-      padding-bottom: 60px !important;
+      padding-bottom: 0 !important;
       overflow: hidden;
     }
 
     .calc-shell {
-      padding: 0.35rem 0.5rem 0.35rem;
-      height: calc(100dvh - 54px - 60px);
-      max-height: calc(100dvh - 54px - 60px);
+      position: fixed;
+      top: 56px; /* Updated dynamically in JS to exact .main-nav bottom */
+      left: 0;
+      right: 0;
+      bottom: calc(60px + env(safe-area-inset-bottom, 0px));
+      padding: 0.35rem 0.5rem 0.5rem;
+      max-width: 100%;
+      margin: 0;
       display: flex;
       flex-direction: column;
+      overflow: hidden;
     }
 
     .calc-layout {
       flex: 1;
       min-height: 0;
+      height: 100%;
     }
 
     .calc-panel {
       max-width: 100%;
       height: 100%;
-      padding: 0.65rem 0.7rem 0.7rem;
+      padding: 0.6rem 0.65rem 0.65rem;
       border-radius: 16px;
-      gap: 0.5rem;
+      gap: 0.45rem;
     }
 
     .calc-screen {
-      flex: 1;
-      min-height: 92px;
-      padding: 0.7rem 0.85rem;
+      flex: 1 1 auto;
+      min-height: 76px;
+      padding: 0.55rem 0.8rem 0.65rem;
+    }
+
+    .calc-util-row {
+      flex-shrink: 0;
     }
 
     .btn-util {
       height: 36px;
     }
 
+    .calc-grid {
+      flex: 0 1 auto;
+      grid-template-rows: repeat(5, minmax(44px, 1fr));
+      gap: 0.45rem;
+    }
+
     .btn-calc {
-      height: clamp(50px, 8.2dvh, 64px);
+      height: clamp(44px, 7.2dvh, 62px);
       border-radius: 13px;
     }
   }
@@ -730,9 +747,31 @@ const calculatorSchema = {
   let lastOpTimer: number | undefined;
 
   function haptic() {
+    // Respect global Layout.astro setting; skip double vibration on standard button clicks
+    if (typeof (window as any).__hapticTick === 'function') return;
     try {
-      navigator.vibrate?.(10);
+      if (localStorage.getItem('app_haptics') === '0') return;
+      navigator.vibrate?.(8);
     } catch {}
+  }
+
+  // Dynamically pin mobile calculator top edge right below actual .main-nav height
+  const calcShellEl = document.querySelector('.calc-shell') as HTMLElement | null;
+  const mainNavEl = document.querySelector('.main-nav') as HTMLElement | null;
+  function syncCalcTopBound() {
+    if (!calcShellEl || !mainNavEl) return;
+    if (window.innerWidth <= 768) {
+      const navRect = mainNavEl.getBoundingClientRect();
+      calcShellEl.style.top = `${Math.max(0, Math.ceil(navRect.bottom))}px`;
+    } else {
+      calcShellEl.style.top = '';
+    }
+  }
+  syncCalcTopBound();
+  window.addEventListener('resize', syncCalcTopBound);
+  window.visualViewport?.addEventListener('resize', syncCalcTopBound);
+  if (mainNavEl && typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(syncCalcTopBound).observe(mainNavEl);
   }
 
   function formatNumber(n: number): string {

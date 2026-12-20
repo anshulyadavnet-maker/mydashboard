@@ -298,6 +298,15 @@ const isPagesDev = Astro.url.hostname.endsWith('pages.dev');
           <span id="pinWarning" class="text-xs text-accent mt-2" style="display:block; color: var(--accent-danger);">Please select exactly 4 items to pin.</span>
         </div>
 
+        <!-- Haptic Feedback toggle -->
+        <div>
+          <label class="pin-checkbox-label" style="justify-content: space-between; width: 100%;">
+            <span>📳 Haptic Feedback on Button Taps</span>
+            <input type="checkbox" id="settingsHaptics" checked>
+          </label>
+          <span class="text-xs text-muted mt-1" style="display:block;">Subtle vibration tick on supported Android phones.</span>
+        </div>
+
         <div class="flex gap-3 pt-2">
           <button class="btn btn-secondary btn-sm" id="cancelSettingsBtn" style="flex:1;">Cancel</button>
           <button class="btn btn-primary btn-sm" id="saveSettingsBtn" style="flex:1;">Save Settings</button>
@@ -404,7 +413,8 @@ const isPagesDev = Astro.url.hostname.endsWith('pages.dev');
     bottom: 0;
     left: 0;
     right: 0;
-    height: 60px;
+    height: calc(60px + env(safe-area-inset-bottom, 0px));
+    padding-bottom: env(safe-area-inset-bottom, 0px);
     background: var(--glass-bg);
     border-top: 1px solid var(--border-subtle);
     backdrop-filter: blur(16px);
@@ -534,8 +544,26 @@ const isPagesDev = Astro.url.hostname.endsWith('pages.dev');
   
   const settingsTheme = document.getElementById('settingsTheme') as HTMLSelectElement;
   const settingsDefaultOpen = document.getElementById('settingsDefaultOpen') as HTMLSelectElement;
+  const settingsHaptics = document.getElementById('settingsHaptics') as HTMLInputElement | null;
   const settingsPinContainer = document.getElementById('settingsPinContainer') as HTMLDivElement;
   const pinWarning = document.getElementById('pinWarning') as HTMLSpanElement;
+
+  // Global subtle haptic feedback (respects Settings toggle)
+  function hapticTick(ms = 8) {
+    try {
+      if (localStorage.getItem('app_haptics') === '0') return;
+      navigator.vibrate?.(ms);
+    } catch {}
+  }
+  (window as any).__hapticTick = hapticTick;
+
+  document.addEventListener('click', (e) => {
+    const t = e.target as HTMLElement | null;
+    if (!t) return;
+    if (t.closest('button, a.btn, a.nav-link, a.mobile-nav-link, summary, [role="tab"]')) {
+      hapticTick(8);
+    }
+  }, { passive: true });
 
   const navItems = (window as any).__NAV_ITEMS || {};
   const allowedNavKeys: string[] = (window as any).__getAllowedNavKeys?.(isLoggedIn) || [];
@@ -548,6 +576,7 @@ const isPagesDev = Astro.url.hostname.endsWith('pages.dev');
     // 1. Set values from localStorage
     settingsTheme.value = localStorage.getItem('app_theme') || 'system';
     settingsDefaultOpen.value = localStorage.getItem('default_open_app') || 'none';
+    if (settingsHaptics) settingsHaptics.checked = localStorage.getItem('app_haptics') !== '0';
     
     // 2. Populate pinning checklist
     const pinned: string[] = (window as any).__getPinnedApps?.() || [];
@@ -608,8 +637,11 @@ const isPagesDev = Astro.url.hostname.endsWith('pages.dev');
     document.documentElement.setAttribute('data-theme', systemTheme);
     localStorage.setItem('theme', systemTheme); // backward compatibility
 
-    // 2. Save launch page
+    // 2. Save launch page & haptics preference
     localStorage.setItem('default_open_app', settingsDefaultOpen.value);
+    if (settingsHaptics) {
+      localStorage.setItem('app_haptics', settingsHaptics.checked ? '1' : '0');
+    }
 
     // 3. Save pinned apps
     const checked = Array.from(settingsPinContainer.querySelectorAll('input[name="pinApp"]:checked')) as HTMLInputElement[];
