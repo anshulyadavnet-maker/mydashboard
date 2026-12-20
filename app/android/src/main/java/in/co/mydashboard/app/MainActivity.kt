@@ -264,7 +264,7 @@ class MainActivity : AppCompatActivity() {
                     openExternal(url)
                     return true
                 }
-                if (host == "mydashboard.co.in" || host == "www.mydashboard.co.in") {
+                if (host == "mydashboard-713.pages.dev" || host == "mydashboard.co.in" || host == "www.mydashboard.co.in") {
                     return false
                 }
                 if (scheme == "http" || scheme == "https") {

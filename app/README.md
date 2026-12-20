@@ -1,9 +1,9 @@
 # My Dashboard — Android App (Option 2)
 
-A lightweight **Kotlin WebView + Offline JSON Snapshot + Biometric App Lock** Android wrapper for `https://mydashboard.co.in`.
+A lightweight **Kotlin WebView + Offline JSON Snapshot + Biometric App Lock** Android wrapper for `https://mydashboard-713.pages.dev` (permanent Cloudflare Pages URL — keeps working even if `mydashboard.co.in` expires).
 
 ## What's included
-- **100% live website parity:** All 15 tools render directly from `https://mydashboard.co.in` inside WebView — no broken/guessed native layouts and no APK rebuild needed when you update the website.
+- **100% live website parity:** All 15 tools render directly from `https://mydashboard-713.pages.dev` inside WebView — no broken/guessed native layouts and no APK rebuild needed when you update the website.
 - **Fingerprint / Face / System PIN Lock** (`AppLockManager.kt`):
   - Uses Android `BiometricPrompt` (`BIOMETRIC_STRONG | DEVICE_CREDENTIAL`).
   - Locks on cold launch and after 30 seconds in the background.

@@ -142,7 +142,8 @@ class OfflineCacheManager(private val context: Context) {
     }
 
     companion object {
-        const val BASE_URL = "https://mydashboard.co.in"
+        // Permanent Cloudflare Pages URL so the app keeps working even if custom domain expires
+        const val BASE_URL = "https://mydashboard-713.pages.dev"
         private const val AUTO_SYNC_INTERVAL_MS = 10 * 60 * 1000L // 10 minutes
 
         // Strictly mirrors src/lib/sync.ts SUPPORTED_SYNC_TOOLS (passwords intentionally excluded!)
