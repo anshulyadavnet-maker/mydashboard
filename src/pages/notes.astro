@@ -345,6 +345,7 @@ const notesSchema = {
 
   let activeNoteId: string | null = null;
   let openedFromReadView = false;
+  let modalHistoryDepth = 0;
 
   function formatFullDate(dateStr?: string | null): string {
     const d = dateStr
@@ -366,13 +367,29 @@ const notesSchema = {
     document.body.style.overflow = 'hidden';
   }
 
-  function hideModal() {
+  function closeModalVisual() {
     if (!modal) return;
     modal.style.display = 'none';
     document.body.style.overflow = '';
   }
 
-  function openReadView(id: string) {
+  function requestCloseModal() {
+    if (modalHistoryDepth > 0) {
+      history.go(-modalHistoryDepth);
+    } else {
+      closeModalVisual();
+    }
+  }
+
+  function pushNoteHistory(screen: 'read' | 'edit', noteId?: string | null) {
+    const hash = screen === 'read' && noteId
+      ? `#note-${noteId}`
+      : (noteId ? `#edit-${noteId}` : '#write');
+    history.pushState({ noteScreen: screen, noteId: noteId || '' }, '', hash);
+    modalHistoryDepth += 1;
+  }
+
+  function openReadView(id: string, pushHistory: boolean = true) {
     const note = notesMap.get(id);
     if (!note || !readView || !form) return;
     activeNoteId = id;
@@ -407,6 +424,7 @@ const notesSchema = {
 
     readView.style.display = 'flex';
     form.style.display = 'none';
+    if (pushHistory) pushNoteHistory('read', id);
     showModal();
   }
 
@@ -419,7 +437,7 @@ const notesSchema = {
     }
   }
 
-  function openEditView(note?: any, fromRead: boolean = false) {
+  function openEditView(note?: any, fromRead: boolean = false, pushHistory: boolean = true) {
     if (!readView || !form) return;
     form.reset();
     openedFromReadView = fromRead;
@@ -454,6 +472,7 @@ const notesSchema = {
 
     readView.style.display = 'none';
     form.style.display = 'flex';
+    if (pushHistory) pushNoteHistory('edit', note ? String(note.id) : '');
     showModal();
   }
 
@@ -481,14 +500,32 @@ const notesSchema = {
   });
 
   document.getElementById('noteEditBackBtn')?.addEventListener('click', () => {
-    if (openedFromReadView && activeNoteId) {
-      openReadView(activeNoteId);
+    if (modalHistoryDepth > 0) {
+      history.back();
+    } else if (openedFromReadView && activeNoteId) {
+      openReadView(activeNoteId, false);
     } else {
-      hideModal();
+      closeModalVisual();
     }
   });
 
-  document.getElementById('noteReadCloseBtn')?.addEventListener('click', hideModal);
+  document.getElementById('noteReadCloseBtn')?.addEventListener('click', requestCloseModal);
+
+  // Sync browser/Android hardware Back button with Read/Edit modal views
+  window.addEventListener('popstate', (e) => {
+    const st = e.state as { noteScreen?: string; noteId?: string } | null;
+    if (st && st.noteScreen === 'read' && st.noteId && notesMap.has(st.noteId)) {
+      modalHistoryDepth = Math.max(1, modalHistoryDepth - 1);
+      openReadView(st.noteId, false);
+    } else if (st && st.noteScreen === 'edit') {
+      modalHistoryDepth = Math.max(1, modalHistoryDepth - 1);
+      const n = st.noteId ? notesMap.get(st.noteId) : undefined;
+      openEditView(n, false, false);
+    } else {
+      modalHistoryDepth = 0;
+      closeModalVisual();
+    }
+  });
 
   document.getElementById('noteCopyBtn')?.addEventListener('click', async () => {
     if (!activeNoteId) return;
@@ -514,7 +551,7 @@ const notesSchema = {
       const result = await res.json().catch(() => ({}));
       if (res.ok && result.success !== false) {
         (window as any).__startNavProgress?.();
-        window.location.reload();
+        window.location.replace('/notes');
       } else {
         restore?.();
         alert(result.message || 'Failed to delete note.');
@@ -549,7 +586,7 @@ const notesSchema = {
       const result = await res.json().catch(() => ({}));
       if (res.ok && result.success !== false) {
         (window as any).__startNavProgress?.();
-        window.location.reload();
+        window.location.replace('/notes');
       } else {
         restore?.();
         alert(result.message || 'Failed to save note.');
@@ -592,7 +629,7 @@ const notesSchema = {
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && modal?.style.display === 'flex') {
-      hideModal();
+      requestCloseModal();
     }
   });
 </script>
@@ -792,6 +829,7 @@ const notesSchema = {
     padding: 0 !important;
     align-items: stretch !important;
     justify-content: stretch !important;
+    overscroll-behavior-y: contain;
   }
   .note-fullscreen-content {
     width: 100vw !important;
@@ -951,6 +989,8 @@ const notesSchema = {
   }
   .wd-ruled-read-wrap {
     overflow-y: auto;
+    overscroll-behavior-y: contain;
+    -webkit-overflow-scrolling: touch;
   }
   .wd-ruled-text,
   .wd-ruled-textarea {
@@ -993,6 +1033,8 @@ const notesSchema = {
     color: inherit;
     font-family: inherit;
     overflow-y: auto;
+    overscroll-behavior-y: contain;
+    -webkit-overflow-scrolling: touch;
   }
 
   .wd-edit-meta-footer {

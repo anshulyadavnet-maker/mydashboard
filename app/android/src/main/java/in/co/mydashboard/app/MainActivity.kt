@@ -48,6 +48,9 @@ class MainActivity : AppCompatActivity() {
 
     private var showingOffline = false
     private var lockVisible = false
+    // Prevent SwipeRefreshLayout from hijacking upward scrolls inside notes/modals/inner containers
+    @Volatile
+    private var pullRefreshAllowed = false
 
     // 3-finger quick tap tracking to open Offline Snapshot & Lock settings while online
     private var gestureStartMs: Long = 0L
@@ -103,6 +106,9 @@ class MainActivity : AppCompatActivity() {
 
         swipeRefresh = SwipeRefreshLayout(this).apply {
             setColorSchemeColors(Color.parseColor("#0D9488"))
+            setOnChildScrollUpCallback { _, _ ->
+                liveWebView.scrollY > 0 || !pullRefreshAllowed
+            }
             setOnRefreshListener {
                 if (isOnline()) {
                     liveWebView.reload()
@@ -211,6 +217,9 @@ class MainActivity : AppCompatActivity() {
                     gestureStartMs = SystemClock.elapsedRealtime()
                     maxPointersInGesture = 1
                     triggeredThreeFinger = false
+                    // Default false until JS confirms page is at top & touch is not inside a modal/scrollable box
+                    pullRefreshAllowed = false
+                    checkPullToRefreshAllowed(ev.rawX, ev.rawY)
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> {
                     if (ev.pointerCount > maxPointersInGesture) {
@@ -239,6 +248,42 @@ class MainActivity : AppCompatActivity() {
             }
         }
         return super.dispatchTouchEvent(ev)
+    }
+
+    private fun checkPullToRefreshAllowed(rawX: Float, rawY: Float) {
+        if (liveWebView.scrollY > 0) {
+            pullRefreshAllowed = false
+            return
+        }
+        val loc = IntArray(2)
+        liveWebView.getLocationOnScreen(loc)
+        val density = resources.displayMetrics.density
+        val cssX = (rawX - loc[0]) / density
+        val cssY = (rawY - loc[1]) / density
+
+        val js = """
+            (function(){
+              if (window.scrollY > 0 || (document.documentElement && document.documentElement.scrollTop > 0) || (document.body && document.body.scrollTop > 0)) return false;
+              if (document.body && getComputedStyle(document.body).overflow === 'hidden') return false;
+              var overlays = document.querySelectorAll('.modal-overlay, .history-drawer.is-open');
+              for (var i = 0; i < overlays.length; i++) {
+                var cs = getComputedStyle(overlays[i]);
+                if (cs.display !== 'none' && cs.visibility !== 'hidden' && cs.opacity !== '0') return false;
+              }
+              var el = document.elementFromPoint($cssX, $cssY);
+              while (el && el !== document.body) {
+                var s = getComputedStyle(el);
+                if ((s.overflowY === 'auto' || s.overflowY === 'scroll') && el.scrollTop > 0) return false;
+                if (el.tagName === 'TEXTAREA' && el.scrollHeight > el.clientHeight) return false;
+                el = el.parentElement;
+              }
+              return true;
+            })();
+        """.trimIndent()
+
+        liveWebView.evaluateJavascript(js) { result ->
+            pullRefreshAllowed = (result == "true")
+        }
     }
 
     override fun onStart() {
